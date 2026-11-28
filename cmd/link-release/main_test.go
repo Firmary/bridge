@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +102,58 @@ func TestManifestNamesTheVersionsOwnRelease(t *testing.T) {
 		if !strings.HasPrefix(a.URL, "https://github.com/Firmary/bridge/releases/download/v0.3.5/firmary-link-") {
 			t.Errorf("%s: %s", p, a.URL)
 		}
+	}
+}
+
+// TestRefreshCarriesTheKillSwitches: a kill switch turned on in PostHog is signed into disabledAdapters; a manifest
+// that says the same and isn't near expiry isn't re-signed; when PostHog can't answer, the signed list stays and
+// refresh fails.
+func TestRefreshCarriesTheKillSwitches(t *testing.T) {
+	key := pinTestKey(t)
+	t.Setenv("POSTHOG_FLAGS_SECRET_KEY", "phs_test")
+	codeOn, down := false, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		rollout := func(on bool) map[string]any {
+			return map[string]any{"groups": []any{map[string]any{"properties": []any{}, "rollout_percentage": map[bool]int{true: 100}[on]}}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"flags": []any{
+			map[string]any{"key": "kill__bridge__helper-claude-code", "active": true, "filters": rollout(codeOn)},
+			map[string]any{"key": "kill__bridge__helper-codex", "active": true, "filters": rollout(false)},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	saved := flagsURL
+	flagsURL = srv.URL
+	t.Cleanup(func() { flagsURL = saved })
+
+	resign := func(in string, args ...string) (string, update.Manifest) {
+		t.Helper()
+		out := t.TempDir()
+		if err := refresh(append([]string{"--in", filepath.Join(in, "manifest.json"), "--out", out}, args...)); (err != nil) != down {
+			t.Fatalf("PostHog down %v: refresh error %v", down, err)
+		}
+		body, err := os.ReadFile(filepath.Join(out, "manifest.json"))
+		if err != nil {
+			return "", update.Manifest{}
+		}
+		m, _ := update.Parse(body)
+		return out, m
+	}
+
+	codeOn = true
+	paused, m := resign(release(t, key, update.DownloadURL("0.3.4", "firmary-link-linux-x64")))
+	if !slices.Equal(m.DisabledAdapters, []string{"helper-claude-code"}) {
+		t.Fatalf("switch on: disabledAdapters %v", m.DisabledAdapters)
+	}
+	if out, _ := resign(paused, "--due-days", "7"); out != "" {
+		t.Fatal("re-signed a manifest that hadn't changed")
+	}
+	down = true
+	if _, m := resign(paused); !slices.Equal(m.DisabledAdapters, []string{"helper-claude-code"}) {
+		t.Fatalf("PostHog down: disabledAdapters %v", m.DisabledAdapters)
 	}
 }

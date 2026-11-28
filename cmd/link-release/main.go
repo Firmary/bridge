@@ -3,16 +3,18 @@
 //
 //	link-release keygen --out FILE                 write a new private key (base64 seed, mode 0600); print the public key
 //	link-release manifest --version V --dist DIR --out DIR
-//	link-release refresh --in manifest.json [--sig manifest.json.sig] --out DIR
+//	link-release refresh --in manifest.json [--sig manifest.json.sig] --out DIR [--due-days N]
 //	link-release verify --manifest FILE --sig FILE
 //
 // manifest and refresh sign with the base64 Ed25519 seed in LINK_UPDATE_SIGNING_KEY, and refuse a key whose public
 // half isn't pinned in this build (update.PublicKeys). The key is never printed. A manifest only ever offers downloads
 // from the Bridge release of its own version (update.DownloadBase), and refresh re-signs only a manifest whose
-// existing signature verifies against the pinned keys.
+// existing signature verifies against the pinned keys. With POSTHOG_FLAGS_SECRET_KEY set, both fill disabledAdapters
+// from Firmary's kill switches in PostHog (killswitch.go).
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -193,6 +195,14 @@ func manifest(args []string) error {
 		DisabledAdapters: []string{},
 		WhatsNew:         []update.WhatsNew{},
 	}
+	if key := postHogKey(); key != "" {
+		// A release with the switches unread could turn a paused adapter back on: fail it instead.
+		disabled, err := disabledAdapters(key)
+		if err != nil {
+			return err
+		}
+		m.DisabledAdapters = disabled
+	}
 	if *note != "" {
 		m.WhatsNew = append(m.WhatsNew, update.WhatsNew{Version: *version, Text: *note})
 	}
@@ -216,6 +226,7 @@ func refresh(args []string) error {
 	sigFile := fs.String("sig", "", "its signature (default: --in with .sig added)")
 	out := fs.String("out", "", "where to write the refreshed manifest")
 	days := fs.Int("expires-days", 30, "days until the manifest expires")
+	dueDays := fs.Int("due-days", 0, "re-sign only if something changed or it expires within this many days (0: always)")
 	fs.Parse(args)
 	if *sigFile == "" {
 		*sigFile = *in + ".sig"
@@ -237,8 +248,34 @@ func refresh(args []string) error {
 	if err != nil {
 		return err
 	}
-	m.Sequence, m.Expires, m.Providers = sequence(m.Sequence), expires(*days), providers()
-	return write(m, *out)
+	old := m
+	m.Providers = providers()
+	// Unread switches keep the signed list as it is, so a PostHog outage never changes what Links refuse. The
+	// manifest is still re-signed when due, and the read error is returned last so the run fails where people see it.
+	var readErr error
+	if key := postHogKey(); key != "" {
+		if disabled, err := disabledAdapters(key); err != nil {
+			readErr = fmt.Errorf("kept disabledAdapters %v: %w", m.DisabledAdapters, err)
+		} else {
+			m.DisabledAdapters = disabled
+		}
+	}
+	if *dueDays > 0 && sameContent(old, m) {
+		if exp, _ := time.Parse(time.RFC3339, old.Expires); time.Until(exp) > time.Duration(*dueDays)*24*time.Hour {
+			fmt.Printf("manifest %d is current and expires %s: nothing to re-sign\n", old.Sequence, old.Expires)
+			return readErr
+		}
+	}
+	m.Sequence, m.Expires = sequence(m.Sequence), expires(*days)
+	return errors.Join(write(m, *out), readErr)
+}
+
+// sameContent reports whether two manifests say the same thing apart from their sequence and expiry.
+func sameContent(a, b update.Manifest) bool {
+	a.Sequence, a.Expires, b.Sequence, b.Expires = 0, "", 0, ""
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	return bytes.Equal(ja, jb)
 }
 
 func verify(args []string) error {
