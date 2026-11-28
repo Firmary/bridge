@@ -76,7 +76,9 @@ A `vX.Y.Z` tag (plain semver, 0.2.0 or later) on a commit on `main` builds and p
 only once its existing signature verifies, when its content changed or it expires within 23 days. Both fill
 `disabledAdapters` from Firmary's kill switches, the PostHog flags `kill__bridge__helper-claude-code` and
 `kill__bridge__helper-codex` (on for everyone pauses that adapter): a release fails if it can't read them, and a
-re-sign keeps the signed list. A Link picks up the change at its next update check (every 4 hours). A manifest may offer a download only from the
+re-sign keeps the signed list. They're read with the flags-only PostHog key in the `release` environment's
+`POSTHOG_FLAGS_SECRET_KEY`; without it, a release signs an empty list (as before) and a re-sign keeps the signed one.
+A Link picks up the change at its next update check (every 4 hours). A manifest may offer a download only from the
 release of its own version (`https://github.com/Firmary/bridge/releases/download/vX.Y.Z/`); the Link refuses any
 other.
 
