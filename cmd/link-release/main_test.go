@@ -109,16 +109,19 @@ func TestManifestNamesTheVersionsOwnRelease(t *testing.T) {
 // that says the same and isn't near expiry isn't re-signed; when PostHog can't answer, the signed list stays.
 func TestRefreshCarriesTheKillSwitches(t *testing.T) {
 	key := pinTestKey(t)
-	t.Setenv("POSTHOG_PROJECT_TOKEN", "phc_test")
+	t.Setenv("POSTHOG_FLAGS_SECRET_KEY", "phs_test")
 	codeOn, down := false, false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"flags": map[string]any{
-			"kill__bridge__helper-claude-code": map[string]bool{"enabled": codeOn},
-			"kill__bridge__helper-codex":       map[string]bool{"enabled": false},
+		rollout := func(on bool) map[string]any {
+			return map[string]any{"groups": []any{map[string]any{"properties": []any{}, "rollout_percentage": map[bool]int{true: 100}[on]}}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"flags": []any{
+			map[string]any{"key": "kill__bridge__helper-claude-code", "active": true, "filters": rollout(codeOn)},
+			map[string]any{"key": "kill__bridge__helper-codex", "active": true, "filters": rollout(false)},
 		}})
 	}))
 	t.Cleanup(srv.Close)

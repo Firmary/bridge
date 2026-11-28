@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,30 +17,50 @@ import (
 // 100%), it puts that adapter in the manifest's disabledAdapters, and a Link that reads the manifest refuses the
 // adapter's turns. The Link itself never calls PostHog: the switch reaches it signed, inside the manifest.
 
-// flagsURL is PostHog's flag-evaluation endpoint for Firmary's US project.
-var flagsURL = "https://us.i.posthog.com/flags?v=2"
+// flagsURL is PostHog's local-evaluation endpoint for Firmary's US project: every flag's definition.
+var flagsURL = "https://us.i.posthog.com/api/feature_flag/local_evaluation"
 
 // killSwitchAdapters are the adapters that have a kill switch, in manifest order.
 var killSwitchAdapters = []string{helper.AdapterClaudeCode, helper.AdapterCodex}
 
 func killSwitchFlag(adapter string) string { return "kill__bridge__" + adapter }
 
-// postHogToken is Firmary's PostHog project token (phc_…): public by design, it can capture events and evaluate
-// flags but read nothing. Empty means the kill switches aren't read.
-func postHogToken() string { return strings.TrimSpace(os.Getenv("POSTHOG_PROJECT_TOKEN")) }
+// postHogKey is the project's flags secure key (POSTHOG_FLAGS_SECRET_KEY): it reads flag definitions and nothing
+// else. Empty means the kill switches aren't read.
+func postHogKey() string { return strings.TrimSpace(os.Getenv("POSTHOG_FLAGS_SECRET_KEY")) }
+
+// postHogFlag is the part of a PostHog flag definition a kill switch needs.
+type postHogFlag struct {
+	Key     string `json:"key"`
+	Active  bool   `json:"active"`
+	Deleted bool   `json:"deleted"`
+	Filters struct {
+		Groups []postHogCondition `json:"groups"`
+	} `json:"filters"`
+}
+
+type postHogCondition struct {
+	Properties []json.RawMessage `json:"properties"`
+	Rollout    *float64          `json:"rollout_percentage"`
+}
+
+// on: active, with a condition with no properties at 100% (the rule for every deployment-wide Firmary flag).
+func (f postHogFlag) on() bool {
+	return f.Active && !f.Deleted && slices.ContainsFunc(f.Filters.Groups, func(c postHogCondition) bool {
+		return len(c.Properties) == 0 && (c.Rollout == nil || *c.Rollout == 100)
+	})
+}
 
 // disabledAdapters asks PostHog which adapters' kill switches are on. Any doubt is an error, never an answer: a flag
-// PostHog didn't return or couldn't compute must not quietly turn an adapter back on, or off.
-func disabledAdapters(token string) ([]string, error) {
-	keys := make([]string, len(killSwitchAdapters))
-	for i, a := range killSwitchAdapters {
-		keys[i] = killSwitchFlag(a)
+// PostHog didn't return must not quietly turn an adapter back on, or off.
+func disabledAdapters(key string) ([]string, error) {
+	req, err := http.NewRequest(http.MethodGet, flagsURL, nil)
+	if err != nil {
+		return nil, err
 	}
-	body, _ := json.Marshal(map[string]any{
-		"api_key": token, "distinct_id": "firmary-bridge-release", "flag_keys_to_evaluate": keys,
-	})
+	req.Header.Set("Authorization", "Bearer "+key)
 	client := &http.Client{Timeout: 30 * time.Second}
-	res, err := client.Post(flagsURL, "application/json", bytes.NewReader(body))
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("PostHog kill switches: %w", err)
 	}
@@ -49,24 +69,18 @@ func disabledAdapters(token string) ([]string, error) {
 		return nil, fmt.Errorf("PostHog kill switches: HTTP %d", res.StatusCode)
 	}
 	var answer struct {
-		Errors bool `json:"errorsWhileComputingFlags"`
-		Flags  map[string]struct {
-			Enabled bool `json:"enabled"`
-		} `json:"flags"`
+		Flags []postHogFlag `json:"flags"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&answer); err != nil {
 		return nil, fmt.Errorf("PostHog kill switches: %w", err)
 	}
-	if answer.Errors {
-		return nil, fmt.Errorf("PostHog kill switches: PostHog couldn't compute every flag")
-	}
 	disabled := []string{}
 	for _, a := range killSwitchAdapters {
-		flag, ok := answer.Flags[killSwitchFlag(a)]
-		if !ok {
+		i := slices.IndexFunc(answer.Flags, func(f postHogFlag) bool { return f.Key == killSwitchFlag(a) })
+		if i < 0 {
 			return nil, fmt.Errorf("PostHog kill switches: no flag %s", killSwitchFlag(a))
 		}
-		if flag.Enabled {
+		if answer.Flags[i].on() {
 			disabled = append(disabled, a)
 		}
 	}

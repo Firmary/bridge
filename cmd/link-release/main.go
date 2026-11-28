@@ -9,7 +9,7 @@
 // manifest and refresh sign with the base64 Ed25519 seed in LINK_UPDATE_SIGNING_KEY, and refuse a key whose public
 // half isn't pinned in this build (update.PublicKeys). The key is never printed. A manifest only ever offers downloads
 // from the Bridge release of its own version (update.DownloadBase), and refresh re-signs only a manifest whose
-// existing signature verifies against the pinned keys. With POSTHOG_PROJECT_TOKEN set, both fill disabledAdapters
+// existing signature verifies against the pinned keys. With POSTHOG_FLAGS_SECRET_KEY set, both fill disabledAdapters
 // from Firmary's kill switches in PostHog (killswitch.go).
 package main
 
@@ -195,9 +195,9 @@ func manifest(args []string) error {
 		DisabledAdapters: []string{},
 		WhatsNew:         []update.WhatsNew{},
 	}
-	if token := postHogToken(); token != "" {
+	if key := postHogKey(); key != "" {
 		// A release with the switches unread could turn a paused adapter back on: fail it instead.
-		disabled, err := disabledAdapters(token)
+		disabled, err := disabledAdapters(key)
 		if err != nil {
 			return err
 		}
@@ -250,9 +250,9 @@ func refresh(args []string) error {
 	}
 	old := m
 	m.Providers = providers()
-	if token := postHogToken(); token != "" {
+	if key := postHogKey(); key != "" {
 		// Unread switches keep the signed list as it is, so a PostHog outage never changes what Links refuse.
-		if disabled, err := disabledAdapters(token); err != nil {
+		if disabled, err := disabledAdapters(key); err != nil {
 			fmt.Fprintf(os.Stderr, "link-release: keeping disabledAdapters %v: %v\n", m.DisabledAdapters, err)
 		} else {
 			m.DisabledAdapters = disabled
