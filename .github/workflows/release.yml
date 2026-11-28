@@ -2,15 +2,17 @@ name: release
 
 # A vX.Y.Z tag (plain semver, 0.2.0 or later) builds Firmary Bridge for macOS, Windows and Linux and publishes it as the
 # latest GitHub release: a beta, unsigned (ad-hoc signed on macOS; no Developer ID, notarization or Authenticode yet).
-# Installed copies update themselves from the release's signed manifest.json. The weekly schedule and a manual run
-# only re-sign the latest release's manifest with a fresh expiry, so copies keep trusting it between releases.
+# Installed copies update themselves from the release's signed manifest.json. The hourly schedule and a manual run
+# only re-sign the latest release's manifest, so copies keep trusting it between releases and pick up Firmary's kill
+# switches (PostHog flags kill__bridge__<adapter>, read with the public project token in vars.POSTHOG_PROJECT_TOKEN).
+# The schedule re-signs only when the manifest's content changed or it expires within 23 days; a manual run always does.
 # Only code on main is ever signed: a release tag must point at a commit on main, and the re-sign runs only from main.
 
 on:
   push:
     tags: ["v*"]
   schedule:
-    - cron: "23 7 * * 1" # Mondays, 07:23 UTC
+    - cron: "23 * * * *" # hourly, at :23
   workflow_dispatch:
 
 permissions:
@@ -200,6 +202,7 @@ jobs:
       - name: Sign the update manifest
         env:
           LINK_UPDATE_SIGNING_KEY: ${{ secrets.LINK_UPDATE_SIGNING_KEY }}
+          POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
         run: |
           go run ./cmd/link-release manifest --version "$VERSION" --dist dist --out dist
       - name: Write checksums.txt
@@ -251,10 +254,13 @@ jobs:
       - name: Re-sign it
         env:
           LINK_UPDATE_SIGNING_KEY: ${{ secrets.LINK_UPDATE_SIGNING_KEY }}
+          POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
+          DUE_DAYS: ${{ github.event_name == 'schedule' && '23' || '0' }}
         # refresh re-signs only a manifest whose signature verifies against the pinned keys, and whose downloads are
         # all in its own version's release.
-        run: go run ./cmd/link-release refresh --in old/manifest.json --sig old/manifest.json.sig --out new
+        run: go run ./cmd/link-release refresh --in old/manifest.json --sig old/manifest.json.sig --out new --due-days "$DUE_DAYS"
       - name: Replace it on the release
+        if: hashFiles('new/manifest.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.latest.outputs.tag }}

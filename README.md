@@ -72,8 +72,11 @@ also carried copies under those old names while firmary.app moved to the new one
   `firmary-link sign-in claude|chatgpt --device`, `firmary-link service status`.
 
 A `vX.Y.Z` tag (plain semver, 0.2.0 or later) on a commit on `main` builds and publishes the release
-(`.github/workflows/release.yml`, GitHub-hosted runners only); a weekly run from `main` re-signs the latest manifest
-with a fresh expiry, only once its existing signature verifies. A manifest may offer a download only from the
+(`.github/workflows/release.yml`, GitHub-hosted runners only); an hourly run from `main` re-signs the latest manifest,
+only once its existing signature verifies, when its content changed or it expires within 23 days. Both fill
+`disabledAdapters` from Firmary's kill switches, the PostHog flags `kill__bridge__helper-claude-code` and
+`kill__bridge__helper-codex` (on for everyone pauses that adapter): a release fails if it can't read them, and a
+re-sign keeps the signed list. A Link picks up the change at its next update check (every 4 hours). A manifest may offer a download only from the
 release of its own version (`https://github.com/Firmary/bridge/releases/download/vX.Y.Z/`); the Link refuses any
 other.
 
