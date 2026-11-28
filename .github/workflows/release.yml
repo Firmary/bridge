@@ -260,7 +260,8 @@ jobs:
         # all in its own version's release.
         run: go run ./cmd/link-release refresh --in old/manifest.json --sig old/manifest.json.sig --out new --due-days "$DUE_DAYS"
       - name: Replace it on the release
-        if: hashFiles('new/manifest.json') != ''
+        # Also after a failed PostHog read: refresh then still writes a due manifest (keeping the signed list) and fails.
+        if: ${{ !cancelled() && hashFiles('new/manifest.json') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.latest.outputs.tag }}

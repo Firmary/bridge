@@ -106,7 +106,8 @@ func TestManifestNamesTheVersionsOwnRelease(t *testing.T) {
 }
 
 // TestRefreshCarriesTheKillSwitches: a kill switch turned on in PostHog is signed into disabledAdapters; a manifest
-// that says the same and isn't near expiry isn't re-signed; when PostHog can't answer, the signed list stays.
+// that says the same and isn't near expiry isn't re-signed; when PostHog can't answer, the signed list stays and
+// refresh fails.
 func TestRefreshCarriesTheKillSwitches(t *testing.T) {
 	key := pinTestKey(t)
 	t.Setenv("POSTHOG_FLAGS_SECRET_KEY", "phs_test")
@@ -132,8 +133,8 @@ func TestRefreshCarriesTheKillSwitches(t *testing.T) {
 	resign := func(in string, args ...string) (string, update.Manifest) {
 		t.Helper()
 		out := t.TempDir()
-		if err := refresh(append([]string{"--in", filepath.Join(in, "manifest.json"), "--out", out}, args...)); err != nil {
-			t.Fatal(err)
+		if err := refresh(append([]string{"--in", filepath.Join(in, "manifest.json"), "--out", out}, args...)); (err != nil) != down {
+			t.Fatalf("PostHog down %v: refresh error %v", down, err)
 		}
 		body, err := os.ReadFile(filepath.Join(out, "manifest.json"))
 		if err != nil {

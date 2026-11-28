@@ -250,10 +250,12 @@ func refresh(args []string) error {
 	}
 	old := m
 	m.Providers = providers()
+	// Unread switches keep the signed list as it is, so a PostHog outage never changes what Links refuse. The
+	// manifest is still re-signed when due, and the read error is returned last so the run fails where people see it.
+	var readErr error
 	if key := postHogKey(); key != "" {
-		// Unread switches keep the signed list as it is, so a PostHog outage never changes what Links refuse.
 		if disabled, err := disabledAdapters(key); err != nil {
-			fmt.Fprintf(os.Stderr, "link-release: keeping disabledAdapters %v: %v\n", m.DisabledAdapters, err)
+			readErr = fmt.Errorf("kept disabledAdapters %v: %w", m.DisabledAdapters, err)
 		} else {
 			m.DisabledAdapters = disabled
 		}
@@ -261,11 +263,11 @@ func refresh(args []string) error {
 	if *dueDays > 0 && sameContent(old, m) {
 		if exp, _ := time.Parse(time.RFC3339, old.Expires); time.Until(exp) > time.Duration(*dueDays)*24*time.Hour {
 			fmt.Printf("manifest %d is current and expires %s: nothing to re-sign\n", old.Sequence, old.Expires)
-			return nil
+			return readErr
 		}
 	}
 	m.Sequence, m.Expires = sequence(m.Sequence), expires(*days)
-	return write(m, *out)
+	return errors.Join(write(m, *out), readErr)
 }
 
 // sameContent reports whether two manifests say the same thing apart from their sequence and expiry.
