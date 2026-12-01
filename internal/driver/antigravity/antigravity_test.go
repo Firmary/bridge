@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -363,17 +364,21 @@ func TestOpensNoFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fn := ""
+		// The one read allowed: os.ReadFile(accountFile(p)), the Link's own record.
+		ownRecord := map[ast.Node]bool{}
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
-			case *ast.FuncDecl:
-				fn = n.Name.Name
-			case *ast.SelectorExpr:
-				id, ok := n.X.(*ast.Ident)
-				if ok && fn == "recordedAccount" && id.Name+"."+n.Sel.Name == "os.ReadFile" {
-					break
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && len(n.Args) == 1 {
+					arg, _ := n.Args[0].(*ast.CallExpr)
+					if id, ok := sel.X.(*ast.Ident); ok && id.Name+"."+sel.Sel.Name == "os.ReadFile" && arg != nil {
+						if name, ok := arg.Fun.(*ast.Ident); ok && name.Name == "accountFile" {
+							ownRecord[sel] = true
+						}
+					}
 				}
-				if ok && banned[id.Name+"."+n.Sel.Name] {
+			case *ast.SelectorExpr:
+				if id, ok := n.X.(*ast.Ident); ok && !ownRecord[n] && banned[id.Name+"."+n.Sel.Name] {
 					t.Errorf("%s: %s.%s reads files", fset.Position(n.Pos()), id.Name, n.Sel.Name)
 				}
 			case *ast.BasicLit:
@@ -471,6 +476,27 @@ func TestSignedInAs(t *testing.T) {
 		if got := signedInAs(out); got != want {
 			t.Errorf("%q: %q, want %q", out, got, want)
 		}
+	}
+}
+
+// TestDroppedRecordNamesNoAccount: a record that can't be deleted (the profile folder no longer writable) still
+// names no account once dropped, so an earlier account's email never stands for the next one.
+func TestDroppedRecordNamesNoAccount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder permissions don't stop deletes on Windows")
+	}
+	p := driver.Profile{Dir: t.TempDir()}
+	recordAccount(p, "earlier@example.com")
+	os.Chmod(p.Dir, 0o500)
+	defer os.Chmod(p.Dir, 0o700)
+	recordAccount(p, "")
+	if got := recordedAccount(p); got != "" {
+		t.Fatalf("a dropped record still names %q", got)
+	}
+	os.Chmod(p.Dir, 0o700)
+	os.WriteFile(accountFile(p), []byte("earlier@exa"), 0o600) // a write cut short
+	if got := recordedAccount(p); got != "" {
+		t.Fatalf("a partial record names %q", got)
 	}
 }
 
