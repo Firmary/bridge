@@ -337,8 +337,14 @@ func (a *Agent) refreshPath() string { return filepath.Join(a.EnvDir, ".hello-re
 func (a *Agent) RefreshHello() {
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	a.mu.Lock()
+	// Another process's write still in the file would be overwritten before the watcher saw it: act on it here.
+	b, _ := os.ReadFile(a.refreshPath())
+	foreign := len(b) > 0 && string(b) != a.wroteRefresh
 	a.wroteRefresh = stamp
 	a.mu.Unlock()
+	if foreign {
+		a.Gemini.ForgetAll()
+	}
 	_ = os.WriteFile(a.refreshPath(), []byte(stamp), 0o600)
 	a.refreshHere()
 }
