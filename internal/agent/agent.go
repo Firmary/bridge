@@ -660,6 +660,7 @@ func (a *Agent) SignInCode(rec pairing.Record, provider, code string, result fun
 // Run keeps the relay connection up and the updater running until ctx ends.
 func (a *Agent) Run(ctx context.Context, h Hooks) error {
 	url := a.Opts.Env.RelayURL
+	a.Helper.ReportedChanged = h.ProvidersChanged
 	refresh := make(chan struct{}, 1)
 	go a.watchRefresh(ctx, refresh)
 	var committed sync.Once

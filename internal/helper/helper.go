@@ -59,6 +59,9 @@ type Helper struct {
 	// Changed, if set, is called when a status check that outlasted a hello finishes with a state other than the
 	// one that hello reported, so the Link sends a fresh hello.
 	Changed func()
+	// ReportedChanged, if set, is called when a hello reports a different set of providers than the one before (the
+	// relay named Gemini, or its kill switch went on or off), so the person's menu shows the same set.
+	ReportedChanged func()
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
@@ -217,8 +220,12 @@ func (h *Helper) Hello(ctx context.Context, rec pairing.Record, relayProviders [
 		}
 	}
 	h.mu.Lock()
+	changed := !slices.Equal(h.reported, ids)
 	h.reported = ids
 	h.mu.Unlock()
+	if changed && h.ReportedChanged != nil {
+		h.ReportedChanged()
+	}
 	checks := make([]*statusCheck, len(providers))
 	for i, p := range providers {
 		checks[i] = h.statusCheck(ctx, h.Profile(rec, p.Driver), p.Driver)

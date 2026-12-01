@@ -710,9 +710,11 @@ func (*geminiStub) Run(context.Context, driver.Profile, driver.Turn, func(protoc
 func TestHelloReportsGeminiOnlyWhenTheRelayNamesIt(t *testing.T) {
 	gem := &geminiStub{}
 	var paused atomic.Bool
+	menu := make(chan struct{}, 16)
 	g := startRig(t, func(h *helper.Helper) {
 		h.Providers = append(h.Providers, helper.Provider{Adapter: helper.AdapterAntigravity, Driver: gem})
 		h.Disabled = func(adapter string) bool { return adapter == helper.AdapterAntigravity && paused.Load() }
+		h.ReportedChanged = func() { menu <- struct{}{} }
 	})
 	if p := g.hello.Providers; len(p) != 1 || p[0].ID != claudecode.ID || gem.statuses.Load() != 0 || g.h.Reported("antigravity") {
 		t.Fatalf("hello to a relay that doesn't know Gemini: %+v, %d status checks", p, gem.statuses.Load())
@@ -730,4 +732,14 @@ func TestHelloReportsGeminiOnlyWhenTheRelayNamesIt(t *testing.T) {
 	if p := recv(t, g.r.Hellos, "hello with Gemini paused").Providers; len(p) != 1 || p[0].ID != claudecode.ID || g.h.Reported("antigravity") {
 		t.Fatalf("hello with Gemini paused: %+v", p)
 	}
+	// Lifting the switch brings Gemini back, and the menu hears that the reported set changed.
+	for len(menu) > 0 {
+		<-menu
+	}
+	paused.Store(false)
+	g.r.Drop()
+	if p := recv(t, g.r.Hellos, "hello with Gemini back").Providers; len(p) != 2 || !g.h.Reported("antigravity") {
+		t.Fatalf("hello with Gemini back: %+v", p)
+	}
+	recv(t, menu, "menu told the reported providers changed")
 }
