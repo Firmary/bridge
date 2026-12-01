@@ -390,6 +390,10 @@ func (h *Helper) checkProvider(ctx context.Context, rec pairing.Record, d driver
 	st, err := check.st, check.err
 	switch {
 	case err != nil:
+		// A provider that named the failure (Gemini's account_suspended) is reported as it said.
+		if f, ok := err.(*driver.Failure); ok {
+			return f.Class, f.Pattern
+		}
 		return protocol.ClassTransient, "status_failed"
 	case st.Installed == "":
 		return protocol.ClassFatal, "provider_not_installed"

@@ -134,6 +134,8 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 		case ctx.Err() != nil:
 			return fail(protocol.ClassFatal, "cancelled")
 		}
+		// agy's stderr is whole only once it has exited.
+		c.close()
 		class, pattern := Classify(stderr.String())
 		if pattern == "unclassified" {
 			class, pattern = protocol.ClassFatal, "no_result"

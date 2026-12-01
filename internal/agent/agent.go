@@ -477,6 +477,9 @@ func (a *Agent) SignOutOthers(ctx context.Context) {
 			a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired_failed"})
 			continue
 		}
+		if rec, err := a.Pairing(); err != nil || (rec != nil && rec.UserID == u.Name()) {
+			continue // paired again during the logout: their profile stays
+		}
 		_ = os.RemoveAll(prof)
 		a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired"})
 	}

@@ -14,7 +14,7 @@ var patterns = []struct {
 	class, name string
 	re          *regexp.Regexp
 }{
-	{protocol.ClassAuth, "account_suspended", regexp.MustCompile(`(?i)suspend|terms of service|tos violation|violat|account (has been )?(disabled|restricted|blocked)`)},
+	{protocol.ClassAuth, "account_suspended", regexp.MustCompile(`(?i)(account|access) (has been |was |is )?(suspended|disabled|restricted|blocked)|suspended for (a )?(terms of service|tos) violation|(terms of service|tos) violation`)},
 	{protocol.ClassAuth, "not_logged_in", regexp.MustCompile(`(?i)authentication required|not (logged|signed) in|unauthenticated|please (log|sign) ?in|--login|invalid_grant|reauth`)},
 	{protocol.ClassAuth, "unauthorized", regexp.MustCompile(`(?i)unauthori[sz]ed|\b401\b|\b403\b|forbidden|permission denied`)},
 	{protocol.ClassRateLimit, "usage_limit", regexp.MustCompile(`(?i)exhausted your capacity|quota|usage limit|limit reached|out of credits`)},

@@ -254,6 +254,21 @@ func TestRefusalsAreNamedAndNotRetried(t *testing.T) {
 		if prompts > 1 {
 			t.Fatalf("%s: prompt sent %d times", mode, prompts)
 		}
+		if mode == "suspended" {
+			// Status names the suspension rather than "signed out" (T8), and doesn't ask agy again within the TTL.
+			status := func() {
+				_, err := d.Status(context.Background(), p)
+				if f, ok := err.(*driver.Failure); !ok || f.Pattern != "account_suspended" {
+					t.Fatalf("status of a suspended account: %v", err)
+				}
+			}
+			status()
+			asked := len(log())
+			status()
+			if len(log()) != asked {
+				t.Fatal("status asked agy again about a suspended account within the TTL")
+			}
+		}
 	}
 }
 

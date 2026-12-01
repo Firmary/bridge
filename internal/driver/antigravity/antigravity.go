@@ -56,6 +56,11 @@ const (
 // T11 ("usage checks run when someone asks or on a slow timer (minutes, not seconds), not per turn").
 const StatusTTL = 10 * time.Minute
 
+// StatusRetry is how long a status check that failed for another reason than the sign-in (agy didn't start, a network
+// error) is reused, so a hello or turn doesn't start agy again at once. A suspension is kept the full StatusTTL.
+// limit: Antigravity terms checklist T11, as StatusTTL.
+const StatusRetry = time.Minute
+
 var (
 	// ModelRe is what a model id may look like. It starts with a letter so it can never be read as a flag.
 	ModelRe        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:\[\]-]{0,99}$`)
@@ -91,6 +96,8 @@ type cachedStatus struct {
 	at      time.Time
 	version string
 	st      driver.ProviderStatus
+	err     error         // the check's failure, returned again until it expires
+	ttl     time.Duration // StatusTTL, or StatusRetry for a failure
 }
 
 // Option configures a Driver. Options exist for tests; production uses the defaults.
@@ -234,13 +241,30 @@ func (d *Driver) remember(p driver.Profile, version string, st driver.ProviderSt
 	if d.status == nil {
 		d.status = map[string]cachedStatus{}
 	}
-	d.status[p.Dir] = cachedStatus{at: d.now(), version: version, st: st}
+	d.status[p.Dir] = cachedStatus{at: d.now(), version: version, st: st, ttl: StatusTTL}
+	d.mu.Unlock()
+}
+
+// rememberFailure keeps a failed status check, so agy isn't asked again at once (terms checklist T11). A suspension
+// is kept as long as a status: nothing asks Google about a suspended account more often (T8).
+func (d *Driver) rememberFailure(p driver.Profile, version string, err error) {
+	ttl := StatusRetry
+	if f, ok := err.(*driver.Failure); ok && f.Class == protocol.ClassAuth {
+		ttl = StatusTTL
+	}
+	d.mu.Lock()
+	if d.status == nil {
+		d.status = map[string]cachedStatus{}
+	}
+	d.status[p.Dir] = cachedStatus{at: d.now(), version: version, st: driver.ProviderStatus{Installed: version}, err: err, ttl: ttl}
 	d.mu.Unlock()
 }
 
 // Status reports the profile's sign-in as agy itself reports it: an ACP session/new, which agy answers with
 // "Authentication required" when nobody is signed in, else with the plan (tier) and the models it offers. agy never
-// says which Google account it is signed in to, so no email is reported. The answer is reused for StatusTTL.
+// says which Google account it is signed in to, so no email is reported. A suspended account is an
+// auth/account_suspended Failure, never "signed out", so Firmary tells the person instead of asking them to sign in
+// again (terms checklist T8). The answer is reused for StatusTTL, a failure for StatusRetry.
 func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderStatus, error) {
 	_ = d.Ensure(ctx, driver.Pin{})
 	version, bin := d.Installed()
@@ -250,8 +274,8 @@ func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderS
 	d.mu.Lock()
 	c, ok := d.status[p.Dir]
 	d.mu.Unlock()
-	if ok && c.version == version && d.now().Sub(c.at) < StatusTTL {
-		return c.st, nil
+	if ok && c.version == version && d.now().Sub(c.at) < c.ttl {
+		return c.st, c.err
 	}
 	if err := makeDirs(p); err != nil {
 		return driver.ProviderStatus{Installed: version}, err
@@ -261,6 +285,7 @@ func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderS
 	st := driver.ProviderStatus{Installed: version}
 	s, signedIn, err := d.probe(ctx, bin, p)
 	if err != nil {
+		d.rememberFailure(p, version, err)
 		return st, err
 	}
 	if signedIn {
@@ -293,7 +318,10 @@ func (d *Driver) probe(ctx context.Context, bin string, p driver.Profile) (sessi
 		return session{}, false, err
 	}
 	if rerr != nil {
-		if class, _ := Classify(rerr.text()); class == protocol.ClassAuth {
+		switch class, pattern := Classify(rerr.text()); {
+		case pattern == "account_suspended":
+			return session{}, false, &driver.Failure{Class: class, Pattern: pattern}
+		case class == protocol.ClassAuth:
 			return session{}, false, nil
 		}
 		return session{}, false, errors.New("agy refused a session")
@@ -372,7 +400,9 @@ func (d *Driver) SignIn(ctx context.Context, p driver.Profile, kind string, ui d
 		in.Close()
 		runErr = <-exited
 	case runErr = <-exited:
-		return &driver.Failure{Class: protocol.ClassFatal, Pattern: "signin_link_missing"}
+		if ctx.Err() == nil {
+			return &driver.Failure{Class: protocol.ClassFatal, Pattern: "signin_link_missing"}
+		}
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -382,6 +412,8 @@ func (d *Driver) SignIn(ctx context.Context, p driver.Profile, kind string, ui d
 	case runErr != nil:
 		return &driver.Failure{Class: protocol.ClassAuth, Pattern: "signin_failed"}
 	}
+	// A status asked while the person was signing in said signed out: ask agy again.
+	d.forget(p)
 	st, err := d.Status(context.WithoutCancel(ctx), p)
 	if err != nil || !st.SignedIn {
 		return &driver.Failure{Class: protocol.ClassAuth, Pattern: "not_signed_in"}
@@ -440,6 +472,8 @@ func (d *Driver) SignOut(ctx context.Context, p driver.Profile) error {
 	if _, rerr, err := c.call(ctx, "logout", map[string]any{}); err != nil || rerr != nil {
 		return errors.New("logout failed")
 	}
+	// A status that was being asked during the logout may have kept "signed in".
+	d.forget(p)
 	return nil
 }
 
