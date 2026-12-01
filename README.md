@@ -161,7 +161,9 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   file of agy's (a test scans the package for file reads). A turn keeps agy's own agent loop, tools and system
   prompt: Firmary's instructions go in only through agy's documented system-prompt extension (`systemPrompt.append`,
   and only when agy offers it, else the turn is refused), Firmary's tools only as an MCP server in `session/new`.
-  Firmary's own tools are allowed when agy asks; anything else agy asks to do on the computer is declined. Each turn
+  The session runs in agy's default mode, which asks before edits and commands (agy's Auto mode would read and edit
+  files and run commands it judges safe without asking; a session that can't leave it doesn't run). Firmary's own
+  tools are allowed when agy asks; anything else agy asks to do on the computer is declined. Each turn
   works in its own empty folder, deleted afterwards. The Link names itself honestly to agy (`clientInfo`), passes
   agy no `SSH_*`, `AGY_*`, Google or Gemini settings, and never retries: a quota or suspension is reported as it is.
   hello reports Gemini only when the relay's `welcome` or `paired` names `antigravity` (SCHEMA-CHANGES.md §11), and

@@ -39,6 +39,9 @@ Daniel's reviews folder. In `internal/driver/antigravity`:
   with `prompt_extension_unsupported`). Firmary's tools go in only as the MCP server in `session/new`. A custom agent
   that replaces agy's prompt, `excludeDefaultComponents`, `--include-default-customizations=false` or turning off
   agy's telemetry or updates is a finding (the last two need Daniel's decision, checklist G7 and G9).
+- A turn runs only in agy's `default` session mode (`session/set_mode` when it starts elsewhere; refused as
+  `permission_mode_unavailable` when agy doesn't offer it): in Auto, agy acts without asking and the permission answers
+  below never see it.
 - Permission requests: only `mcp_firmary_*` tools are allowed, and only when the turn turned Firmary's tools on; every
   other request is declined once.
 - One person's sign-in serves only them: `HOME` (and on Windows `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`) is the

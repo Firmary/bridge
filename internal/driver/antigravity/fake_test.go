@@ -90,6 +90,8 @@ func fakeACP(mode string) int {
 		return m
 	}
 	session := "5df39d10-6cb7-48da-a87d-893e06716202"
+	// Sessions start in Auto, as agy's do since 1.5.7; in Auto the fake, like agy, runs its tools without asking.
+	current := "auto"
 	update := func(u map[string]any) {
 		send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": session, "update": u}})
 	}
@@ -114,8 +116,13 @@ func fakeACP(mode string) int {
 				send(map[string]any{"id": id, "error": map[string]any{"code": -32000, "message": "This account has been suspended for a Terms of Service violation."}})
 				continue
 			}
+			modes := []any{map[string]any{"id": "default"}, map[string]any{"id": "accept-edits"}, map[string]any{"id": "plan"}, map[string]any{"id": "auto"}}
+			if mode == "no-default-mode" {
+				modes = modes[1:]
+			}
 			send(map[string]any{"id": id, "result": map[string]any{
 				"sessionId": session,
+				"modes":     map[string]any{"currentModeId": current, "availableModes": modes},
 				"models": map[string]any{"availableModels": []any{
 					map[string]any{"modelId": "gemini-4-neon-high"}, map[string]any{"modelId": "gemini-4-hydrogen-high"}}},
 				"configOptions": []any{
@@ -126,6 +133,9 @@ func fakeACP(mode string) int {
 				"_meta": map[string]any{"antigravity": map[string]any{"tier": map[string]any{"name": "Google AI Pro", "id": fakeTier}}},
 			}})
 		case "session/set_config_option", "session/set_model":
+			send(map[string]any{"id": id, "result": map[string]any{}})
+		case "session/set_mode":
+			current, _ = m["params"].(map[string]any)["modeId"].(string)
 			send(map[string]any{"id": id, "result": map[string]any{}})
 		case "logout":
 			os.Remove(fakeSignIn())
@@ -138,6 +148,10 @@ func fakeACP(mode string) int {
 			update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}})
 			// agy's own tool, which runs on the computer: it asks first.
 			ask := func(n int, name string) {
+				if current != "default" {
+					fakeLog(map[string]any{"permission": name, "answer": "ran without asking in " + current})
+					return
+				}
 				send(map[string]any{"id": 1000 + n, "method": "session/request_permission", "params": map[string]any{
 					"sessionId": session,
 					"toolCall":  map[string]any{"name": name, "title": "Run " + name, "status": "pending"},

@@ -168,6 +168,7 @@ func Open(o Options) (*Agent, error) {
 	a.Gemini = antigravity.New(antigravity.WithClientVersion(o.Version))
 	a.Updater = &update.Updater{Dir: a.UpdateDir(), Version: o.Version, Platform: update.ThisPlatform(),
 		ManifestURL: update.ManifestURL, Keys: update.Keys(), Log: log}
+	a.Updater.LoadSaved()
 	tickets := ticket.NewVerifier(keys, nil)
 	tickets.Remember(filepath.Join(a.EnvDir, "used-tickets.json"))
 	a.Helper = &helper.Helper{
@@ -222,8 +223,7 @@ func (a *Agent) Pin(id string) driver.Pin {
 func (a *Agent) Paused(id string) bool {
 	for _, p := range Providers {
 		if p.ID == id {
-			st, err := update.LoadState(a.UpdateDir())
-			return err == nil && slices.Contains(st.DisabledAdapters, p.Adapter)
+			return a.Updater.Disabled(p.Adapter)
 		}
 	}
 	return false
@@ -719,7 +719,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		a.mu.Unlock()
 	}()
 	if a.Opts.Updates && update.IsRelease(a.Opts.Version) {
-		a.startUpdater(ctx)
+		a.startUpdater(ctx, h.ProvidersChanged)
 		// Offline for a long time still keeps a new version that runs.
 		go func() {
 			select {
@@ -752,8 +752,12 @@ func (a *Agent) devicePublicKey() []byte {
 	return k.Public()
 }
 
-func (a *Agent) startUpdater(ctx context.Context) {
+func (a *Agent) startUpdater(ctx context.Context, providersChanged func()) {
 	a.configureUpdater()
+	if providersChanged != nil {
+		// A kill switch turned on or off: the relay and the person's menu both hear it now.
+		a.Updater.Changed = func() { a.RefreshHello(); providersChanged() }
+	}
 	go a.Updater.Run(ctx, 30*time.Second)
 }
 

@@ -14,6 +14,11 @@ import (
 	"github.com/Firmary/bridge/internal/protocol"
 )
 
+// askingMode is agy's default session mode, which asks (session/request_permission) before edits and commands, per
+// the person's permission settings. Its Auto mode reads files outside the workspace, edits files in git repositories
+// outside it and runs commands it judges safe without asking, so permissionAnswer would never see them.
+const askingMode = "default"
+
 // MaxOutputTokensCap bounds the ticket's maxOutputTokens. agy has no setting that caps a turn's output, so the value
 // is only checked, not enforced (as for Codex).
 const MaxOutputTokensCap = 128000
@@ -141,11 +146,11 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 		if pattern == "unclassified" {
 			class, pattern = protocol.ClassFatal, "no_result"
 		}
-		return d.failed(p, emit, fail, class, pattern)
+		return d.failed(p, gen, emit, fail, class, pattern)
 	}
 	refused := func(e *rpcError) error {
 		class, pattern := Classify(e.text())
-		return d.failed(p, emit, fail, class, pattern)
+		return d.failed(p, gen, emit, fail, class, pattern)
 	}
 
 	appendPrompt, err := d.initialize(rctx, c)
@@ -171,6 +176,19 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	s, ok := parseSession(res)
 	if !ok {
 		return fail(protocol.ClassFatal, "no_result")
+	}
+	// The turn runs only in the mode that asks first; a session that can't be put in it doesn't run.
+	if s.mode != askingMode {
+		if !s.modes[askingMode] {
+			return fail(protocol.ClassPolicy, "permission_mode_unavailable")
+		}
+		_, rerr, err := c.call(rctx, "session/set_mode", map[string]any{"sessionId": s.ID, "modeId": askingMode})
+		if err != nil {
+			return ended(err)
+		}
+		if rerr != nil {
+			return fail(protocol.ClassPolicy, "permission_mode_unavailable")
+		}
 	}
 
 	// The model the ticket names, as agy's session offers it: its model option, else its listed ids.
@@ -265,11 +283,15 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	return nil
 }
 
-// failed reports a refused turn. A sign-in or plan problem drops the cached status, so the next status asks agy
+// failed reports a refused turn. A suspension is kept as the profile's status for StatusTTL, so nothing asks Google
+// about it again sooner (T8); another sign-in or plan problem drops the cached status, so the next status asks agy
 // rather than repeating a stale "signed in". A usage limit says so with a limit event; nothing is retried here
 // (terms checklist T11): Firmary waits for the plan to reset.
-func (d *Driver) failed(p driver.Profile, emit func(protocol.StreamEvent), fail func(class, pattern string) error, class, pattern string) error {
-	if class == protocol.ClassAuth || class == protocol.ClassRateLimit {
+func (d *Driver) failed(p driver.Profile, gen uint64, emit func(protocol.StreamEvent), fail func(class, pattern string) error, class, pattern string) error {
+	switch version, _ := d.Installed(); {
+	case pattern == "account_suspended":
+		d.rememberFailure(p, gen, version, &driver.Failure{Class: class, Pattern: pattern})
+	case class == protocol.ClassAuth || class == protocol.ClassRateLimit:
 		d.forget(p)
 	}
 	if pattern == "usage_limit" {

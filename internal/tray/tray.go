@@ -320,7 +320,7 @@ func (a *App) setBusy(id, busy string) {
 
 func (a *App) refreshProviders() {
 	for _, p := range agent.Providers {
-		if !slices.Contains(protocol.BaseProviders, p.ID) && !a.Agent.Helper.Reported(p.ID) {
+		if a.hidden(p) {
 			continue
 		}
 		st, err := a.Agent.Status(a.ctx, p.ID)
@@ -403,8 +403,8 @@ func (a *App) render() {
 	for _, p := range agent.Providers {
 		st, act := m.provStatus[p.ID], m.provAction[p.ID]
 		cur := a.providers[p.ID]
-		if (!slices.Contains(protocol.BaseProviders, p.ID) && !a.Agent.Helper.Reported(p.ID)) || (p.Own && a.Agent.Pin(p.ID).Version == "") {
-			// Firmary doesn't offer it yet, or the person's own app isn't installed: nothing to show.
+		if a.hidden(p) || (p.Own && a.Agent.Pin(p.ID).Version == "") {
+			// Firmary doesn't offer it yet or paused it, or the person's own app isn't installed: nothing to show.
 			st.Hide()
 			act.Hide()
 			continue
@@ -512,8 +512,17 @@ func (a *App) unpair() {
 	notify.Show("Unpaired", "This computer no longer works for Firmary. To pair it again, enter a new code from Firmary in the "+brand.Name+" menu.")
 }
 
+// hidden reports a provider beyond the base ones that Firmary doesn't offer (the relay didn't name it) or paused.
+func (a *App) hidden(p agent.ProviderInfo) bool {
+	return !slices.Contains(protocol.BaseProviders, p.ID) && (!a.Agent.Helper.Reported(p.ID) || a.Agent.Paused(p.ID))
+}
+
 func (a *App) toggleSignIn(id string) {
 	info, _ := agent.ProviderByName(id)
+	if a.Agent.Paused(id) {
+		notify.Show(brand.Name, console.Paused(info.Account))
+		return
+	}
 	a.mu.Lock()
 	cur := a.providers[id]
 	a.mu.Unlock()

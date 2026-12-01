@@ -200,6 +200,9 @@ type session struct {
 	modelOption, effortOption *configOption
 	// available are the ids session/set_model takes (models.availableModels).
 	available map[string]bool
+	// mode is the session's current mode (modes.currentModeId); modes are the ones it offers.
+	mode  string
+	modes map[string]bool
 }
 
 type configOption struct {
@@ -232,6 +235,12 @@ func parseSession(res json.RawMessage) (session, bool) {
 				ModelID string `json:"modelId"`
 			} `json:"availableModels"`
 		} `json:"models"`
+		Modes struct {
+			Current   string `json:"currentModeId"`
+			Available []struct {
+				ID string `json:"id"`
+			} `json:"availableModes"`
+		} `json:"modes"`
 		ConfigOptions []configOption `json:"configOptions"`
 		Meta          struct {
 			Antigravity struct {
@@ -244,9 +253,12 @@ func parseSession(res json.RawMessage) (session, bool) {
 	if json.Unmarshal(res, &r) != nil || r.SessionID == "" {
 		return session{}, false
 	}
-	s := session{ID: r.SessionID, available: map[string]bool{}}
+	s := session{ID: r.SessionID, available: map[string]bool{}, mode: r.Modes.Current, modes: map[string]bool{}}
 	for _, m := range r.Models.Available {
 		s.available[m.ModelID] = true
+	}
+	for _, m := range r.Modes.Available {
+		s.modes[m.ID] = true
 	}
 	if machineNameRe.MatchString(r.Meta.Antigravity.Tier.ID) {
 		s.Tier = r.Meta.Antigravity.Tier.ID

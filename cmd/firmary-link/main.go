@@ -638,7 +638,10 @@ func status(args []string) error {
 				line += " · " + console.PlanName(st.AccountType) + " plan"
 			}
 		}
-		if err == nil && !st.SignedIn && rec != nil {
+		switch {
+		case a.Paused(p.ID):
+			line += " (paused by Firmary)"
+		case err == nil && !st.SignedIn && rec != nil:
 			line += " (run: firmary-link sign-in " + strings.ToLower(p.Account) + ")"
 		}
 		pin := a.Pin(p.ID).Version

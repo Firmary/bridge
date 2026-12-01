@@ -103,7 +103,8 @@ func TestSignInStatusTurnSignOut(t *testing.T) {
 		t.Fatalf("events %+v", events)
 	}
 
-	var sawNew, sawModel, sawEffort bool
+	var sawNew, sawModel, sawEffort, sawMode bool
+	asked := 0
 	for _, m := range log() {
 		if args, ok := m["args"].([]any); ok {
 			env := strings.Join(toStrings(m["env"]), "\n")
@@ -137,11 +138,14 @@ func TestSignInStatusTurnSignOut(t *testing.T) {
 					t.Fatalf("session/new %s %s", meta, servers)
 				}
 			}
+		case "session/set_mode":
+			sawMode = sawMode || params["modeId"] == "default"
 		case "session/set_config_option":
 			sawModel = sawModel || params["configId"] == "model" && params["value"] == "gemini-4-neon"
 			sawEffort = sawEffort || params["configId"] == "thought_level" && params["value"] == "xhigh"
 		}
 		if name, ok := m["permission"]; ok {
+			asked++
 			answer, _ := json.Marshal(m["answer"])
 			want := map[any]string{"run_command": "deny", "mcp_firmary_lookup_client": "allow"}[name]
 			if !strings.Contains(string(answer), `"optionId":"`+want+`"`) {
@@ -149,8 +153,9 @@ func TestSignInStatusTurnSignOut(t *testing.T) {
 			}
 		}
 	}
-	if !sawNew || !sawModel || !sawEffort {
-		t.Fatalf("turn setup: prompt %v model %v effort %v", sawNew, sawModel, sawEffort)
+	// The turn ran in agy's default mode, so agy asked before both tools rather than running them on its own.
+	if !sawNew || !sawModel || !sawEffort || !sawMode || asked != 2 {
+		t.Fatalf("turn setup: prompt %v model %v effort %v mode %v, %d permission requests", sawNew, sawModel, sawEffort, sawMode, asked)
 	}
 
 	if err := d.SignOut(ctx, p); err != nil {
@@ -215,6 +220,25 @@ func TestStatusIsAskedOfAgyRarely(t *testing.T) {
 	d.remember(p, gen, fakeVersion, driver.ProviderStatus{Installed: fakeVersion, SignedIn: true})
 	if _, err := d.Status(ctx, p); err != nil || sessions() != before+2 {
 		t.Fatalf("a status from before the forget was kept: agy asked %d times, %v", sessions()-before, err)
+	}
+}
+
+// TestTurnNeedsAgysAskingMode: a session agy can't put in its default mode (the one that asks before edits and
+// commands) doesn't run the turn.
+func TestTurnNeedsAgysAskingMode(t *testing.T) {
+	d, p, log := fake(t, "no-default-mode")
+	if _, err := signIn(t, d, p, goodCode); err != nil {
+		t.Fatal(err)
+	}
+	var last protocol.StreamEvent
+	err := d.Run(context.Background(), p, firmaryTurn(), func(e protocol.StreamEvent) { last = e })
+	if err == nil || last.Pattern != "permission_mode_unavailable" {
+		t.Fatalf("%v %+v", err, last)
+	}
+	for _, m := range log() {
+		if m["request"] == "session/prompt" {
+			t.Fatal("prompt sent in a session that doesn't ask first")
+		}
 	}
 }
 
