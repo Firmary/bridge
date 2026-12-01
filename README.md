@@ -165,7 +165,10 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   works in its own empty folder, deleted afterwards. The Link names itself honestly to agy (`clientInfo`), passes
   agy no `SSH_*`, `AGY_*`, Google or Gemini settings, and never retries: a quota or suspension is reported as it is.
   hello reports Gemini only when the relay's `welcome` or `paired` names `antigravity` (SCHEMA-CHANGES.md §11), and
-  the app shows it only then and only when agy is installed.
+  the app shows it only then and only when agy is installed. Its own kill switch, `kill__bridge__helper-antigravity`,
+  takes it away everywhere at the Link's next update check: hello stops reporting it (so it leaves Firmary's
+  Connections page and the app's menu), sign-in is refused (`firmary-link sign-in gemini` says Firmary has paused
+  it) and turns are refused as `adapter_disabled`.
 - **Turns.** A turn runs only with a ticket signed by Firmary's pinned key that is for this device and its paired
   user, unexpired, unused and matches the prompt. The ticket's adapter picks the app: `helper-claude-code`,
   `helper-codex` or `helper-antigravity`.

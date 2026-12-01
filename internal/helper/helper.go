@@ -194,7 +194,9 @@ func (h *Helper) Reported(id string) bool {
 }
 
 // Hello reports versions and the state of every provider app the relay accepts: protocol.BaseProviders, and those
-// in relayProviders. The status checks run at once and Hello waits for them for at most HelloBudget, so the relay
+// in relayProviders unless Firmary's kill switch paused their adapter (then they are gone from Firmary's screens
+// until the switch is off again; the base providers stay reported because the relay needs them, and their turns are
+// refused as adapter_disabled). The status checks run at once and Hello waits for them for at most HelloBudget, so the relay
 // gets its hello in time however slow a provider is. A provider the relay doesn't accept is neither checked nor
 // reported, and the relay never sends it a turn.
 func (h *Helper) Hello(ctx context.Context, rec pairing.Record, relayProviders []string) protocol.Hello {
@@ -207,7 +209,9 @@ func (h *Helper) Hello(ctx context.Context, rec pairing.Record, relayProviders [
 	var providers []Provider
 	var ids []string
 	for _, p := range h.Providers {
-		if id := p.Driver.ID(); slices.Contains(protocol.BaseProviders, id) || slices.Contains(relayProviders, id) {
+		id := p.Driver.ID()
+		named := slices.Contains(relayProviders, id) && (h.Disabled == nil || !h.Disabled(p.Adapter))
+		if slices.Contains(protocol.BaseProviders, id) || named {
 			providers = append(providers, p)
 			ids = append(ids, id)
 		}

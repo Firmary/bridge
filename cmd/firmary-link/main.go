@@ -365,7 +365,7 @@ func runTerminal(args []string, pairOnly bool) error {
 		for _, p := range agent.Providers {
 			if err := a.Ensure(ctx, p.ID); err != nil {
 				(&console.Printer{W: os.Stderr}).ProviderFailed(p.App, err)
-			} else if !p.Own || a.Pin(p.ID).Version != "" {
+			} else if !p.Own || (a.Pin(p.ID).Version != "" && !a.Paused(p.ID)) {
 				out.ProviderReady(p.App)
 			}
 		}
@@ -511,6 +511,9 @@ func signIn(args []string) error {
 	if err := a.Ensure(ctx, p.ID); err != nil {
 		return fmt.Errorf("%s couldn't be set up: %w", p.App, err)
 	}
+	if a.Paused(p.ID) {
+		return errors.New(console.Paused(p.Account))
+	}
 	if p.Own && a.Pin(p.ID).Version == "" {
 		return errors.New(console.OwnAppMissing(p.Account, p.App))
 	}
@@ -618,8 +621,8 @@ func status(args []string) error {
 		a.EnsureLocal(ctx, p.ID)
 		if p.Own {
 			_ = a.Ensure(ctx, p.ID)
-			if a.Pin(p.ID).Version == "" {
-				continue // not installed: Gemini is something a person adds
+			if a.Pin(p.ID).Version == "" || a.Paused(p.ID) {
+				continue // not installed (Gemini is something a person adds), or paused by Firmary
 			}
 		}
 		st, err := a.Status(ctx, p.ID)

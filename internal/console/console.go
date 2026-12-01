@@ -261,6 +261,11 @@ func OwnAppMissing(account, app string) string {
 		"Install it from antigravity.google, then try again."
 }
 
+// Paused says Firmary has paused a provider for now (its kill switch).
+func Paused(account string) string {
+	return "Firmary has paused " + account + " for now. Try again later."
+}
+
 // ServiceInstalled says the Link now starts with the computer.
 func (p *Printer) ServiceInstalled(server bool) {
 	if server {

@@ -47,7 +47,9 @@ Daniel's reviews folder. In `internal/driver/antigravity`:
   variable reaches agy.
 - Honest client name in `clientInfo`, never another app's. Nothing is retried: a quota (`usage_limit`) or a suspension
   (`account_suspended`) is reported to Firmary as it is, and the status check is cached (`StatusTTL`).
-- hello reports Gemini only when the relay names `antigravity` in `welcome` or `paired` (SCHEMA-CHANGES.md §11).
+- hello reports Gemini only when the relay names `antigravity` in `welcome` or `paired` (SCHEMA-CHANGES.md §11), and
+  not while its kill switch (`helper-antigravity` in the signed manifest's `disabledAdapters`) is on; then sign-in and
+  turns are refused too.
 
 ### Secrets, keys and the network (What works)
 - No Firmary secret is stored on disk. The device key is Ed25519 in a `0600` file; `internal/fsperm` checks ownership.

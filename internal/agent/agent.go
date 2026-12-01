@@ -216,6 +216,19 @@ func (a *Agent) Pin(id string) driver.Pin {
 	return claudecode.BuiltInPin
 }
 
+// Paused reports whether Firmary's kill switch paused provider id: its adapter is in disabledAdapters of the last
+// signed update manifest this Link accepted. A paused provider can't be signed in to, and one the relay doesn't
+// need (Gemini) isn't reported in hello.
+func (a *Agent) Paused(id string) bool {
+	for _, p := range Providers {
+		if p.ID == id {
+			st, err := update.LoadState(a.UpdateDir())
+			return err == nil && slices.Contains(st.DisabledAdapters, p.Adapter)
+		}
+	}
+	return false
+}
+
 // Present reports whether the pinned copy of a provider is already on disk, so status checks can verify it without
 // downloading anything.
 func (a *Agent) Present(id string) bool {
@@ -522,6 +535,10 @@ func (a *Agent) relaySignIn(ctx context.Context, rec pairing.Record, provider st
 	}
 	if p.ID == "" {
 		a.Log.Log(logx.ProviderSignIn, logx.Fields{Reason: "unknown_provider"})
+		return
+	}
+	if a.Paused(p.ID) {
+		a.Log.Log(logx.ProviderSignIn, logx.Fields{Provider: p.ID, Reason: "adapter_disabled"})
 		return
 	}
 	d := a.driver(p.ID)

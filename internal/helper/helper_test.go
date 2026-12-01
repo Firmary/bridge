@@ -709,8 +709,10 @@ func (*geminiStub) Run(context.Context, driver.Profile, driver.Turn, func(protoc
 // models.
 func TestHelloReportsGeminiOnlyWhenTheRelayNamesIt(t *testing.T) {
 	gem := &geminiStub{}
+	var paused atomic.Bool
 	g := startRig(t, func(h *helper.Helper) {
 		h.Providers = append(h.Providers, helper.Provider{Adapter: helper.AdapterAntigravity, Driver: gem})
+		h.Disabled = func(adapter string) bool { return adapter == helper.AdapterAntigravity && paused.Load() }
 	})
 	if p := g.hello.Providers; len(p) != 1 || p[0].ID != claudecode.ID || gem.statuses.Load() != 0 || g.h.Reported("antigravity") {
 		t.Fatalf("hello to a relay that doesn't know Gemini: %+v, %d status checks", p, gem.statuses.Load())
@@ -721,5 +723,11 @@ func TestHelloReportsGeminiOnlyWhenTheRelayNamesIt(t *testing.T) {
 	if p := hello.Providers; len(p) != 2 || p[1].ID != "antigravity" || !p[1].SignedIn || p[1].AccountType != "g1-pro-tier" ||
 		!slices.Equal(p[1].Models, []string{"gemini-4-neon"}) || !g.h.Reported("antigravity") {
 		t.Fatalf("hello to a relay that names Gemini: %+v", p)
+	}
+	// Firmary's kill switch for helper-antigravity takes Gemini out of hello, so it leaves Firmary's screens.
+	paused.Store(true)
+	g.r.Drop()
+	if p := recv(t, g.r.Hellos, "hello with Gemini paused").Providers; len(p) != 1 || p[0].ID != claudecode.ID || g.h.Reported("antigravity") {
+		t.Fatalf("hello with Gemini paused: %+v", p)
 	}
 }
