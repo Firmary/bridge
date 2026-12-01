@@ -362,6 +362,7 @@ func (a *Agent) watchRefresh(ctx context.Context, out chan<- struct{}) {
 		case <-ctx.Done():
 			return
 		case <-a.refresh:
+			last = mtime() // this process's own RefreshHello wrote it: no other process changed a sign-in
 		case <-tick.C:
 			m := mtime()
 			if m.Equal(last) && time.Since(periodic) < 15*time.Minute {
@@ -480,6 +481,12 @@ func (a *Agent) SignOutOthers(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	removed := false
+	defer func() {
+		if removed {
+			a.RefreshHello() // the paired person's Gemini, held back while the profile was here, is reported again
+		}
+	}()
 	for _, u := range users {
 		prof := filepath.Join(dir, u.Name(), antigravity.ID)
 		if rec, err := a.Pairing(); err != nil || (rec != nil && rec.UserID == u.Name()) || !u.IsDir() {
@@ -497,6 +504,7 @@ func (a *Agent) SignOutOthers(ctx context.Context) {
 			continue // paired again during the logout: their profile stays
 		}
 		_ = os.RemoveAll(prof)
+		removed = true
 		a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired"})
 	}
 }
