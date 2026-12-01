@@ -339,6 +339,7 @@ func TestClassify(t *testing.T) {
 		"This account has been suspended for a Terms of Service violation.":                 "account_suspended",
 		`selected model "gemini-9" is not among the models`:                                 "model_not_available",
 		"No capacity available for model":                                                   "overloaded",
+		"Access blocked: this app's request is invalid":                                     "unclassified",
 		"something nobody expected":                                                         "unclassified",
 	} {
 		if _, got := Classify(text); got != want {
