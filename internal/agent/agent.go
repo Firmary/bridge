@@ -115,6 +115,7 @@ type Agent struct {
 	client    *relay.Client             // the running connection, once Run started it
 	code      string                    // a pairing code given before Run
 	signingIn map[string]*pendingSignIn // provider sign-ins the relay asked for, running now
+	cleanup   sync.Mutex                // one SignOutOthers at a time
 }
 
 // decodeKey decodes a base64 public key in standard or URL alphabet, padded or not (a --ticket-key-file from the
@@ -431,7 +432,7 @@ func (a *Agent) CancelPairing() {
 // waits for a new code. Without a running connection (the unpair command) it deletes the files itself.
 func (a *Agent) Unpair() error {
 	a.cancelSignIns()
-	defer a.SignOutOthers(context.Background(), "")
+	defer a.SignOutOthers(context.Background())
 	a.mu.Lock()
 	c := a.client
 	a.mu.Unlock()
@@ -449,12 +450,15 @@ func (a *Agent) Unpair() error {
 	return nil
 }
 
-// SignOutOthers signs agy out of every Gemini profile on this computer except the person keep's (none when keep is
-// empty), with agy's own logout, then deletes that profile. A person's Google sign-in serves only that person
+// SignOutOthers signs agy out of every Gemini profile on this computer except the paired person's (all of them when
+// the computer isn't paired), with agy's own logout, then deletes that profile. The pairing is read again before each
+// profile, so a cleanup that started at an unpair never touches the profile of whoever paired since. A person's Google sign-in serves only that person
 // (Antigravity terms, "sharing, pooling, or reselling individual entitlements across multiple users"): after an
 // unpair, or a pairing to someone else, the earlier person's sign-in must not stay where it could answer for anyone.
 // A profile agy can't sign out is kept and tried again next time.
-func (a *Agent) SignOutOthers(ctx context.Context, keep string) {
+func (a *Agent) SignOutOthers(ctx context.Context) {
+	a.cleanup.Lock()
+	defer a.cleanup.Unlock()
 	dir := filepath.Join(a.EnvDir, "profiles")
 	users, err := os.ReadDir(dir)
 	if err != nil {
@@ -462,7 +466,7 @@ func (a *Agent) SignOutOthers(ctx context.Context, keep string) {
 	}
 	for _, u := range users {
 		prof := filepath.Join(dir, u.Name(), antigravity.ID)
-		if u.Name() == keep || !u.IsDir() {
+		if rec, err := a.Pairing(); err != nil || (rec != nil && rec.UserID == u.Name()) || !u.IsDir() {
 			continue
 		}
 		if _, err := os.Stat(prof); err != nil {
@@ -666,7 +670,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		ShowReady: func(rec pairing.Record) {
 			// A new version proves itself by getting through to Firmary.
 			committed.Do(func() { a.commitUpdate() })
-			go a.SignOutOthers(ctx, rec.UserID)
+			go a.SignOutOthers(ctx)
 			if h.Ready != nil {
 				h.Ready(rec)
 			}
@@ -674,7 +678,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		ShowOffline: h.Offline,
 		ShowUnpaired: func() {
 			a.cancelSignIns()
-			go a.SignOutOthers(ctx, "")
+			go a.SignOutOthers(ctx)
 			a.ForgetNames()
 			if h.Unpaired != nil {
 				h.Unpaired()

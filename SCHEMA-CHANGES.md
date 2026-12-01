@@ -396,6 +396,74 @@ a stub provider API and a fake Firmary MCP server):
 | Startup | Waits for the server | `mcp_servers.firmary.required=true`: waits for the server instead of dropping its tools after the default 1-second grace, and fails the turn if it can't connect |
 | How the model sees them | `mcp__firmary__<tool>` | Deferred behind Codex's own client-side `tool_search` (always on in 0.166.0), as namespace `mcp__firmary`; Codex also offers its MCP resource tools (`list_mcp_resources`, …), which reach only Firmary's server. Exec's `mcp_tool_call` items for server `firmary` are let through; any other tool item still ends the turn |
 
+## 11. Gemini on the person's own Antigravity app (`antigravity`, Daniel #7353, D1010)
+
+The Link runs Gemini through the person's own installed `agy` over ACP (`internal/driver/antigravity`). None of
+this reaches firmary-os until the relay names the provider. Old relays keep working.
+
+**Provider gate: `welcome.providers` and `paired.providers`** (`relay-messages.ts`, both messages)
+
+```ts
+/** Provider ids this relay accepts beyond claude-code and codex, in hello, signin and tickets. */
+providers: z.array(MachineName).optional(),
+```
+
+The Link checks and reports a provider other than `claude-code` and `codex` in `hello` only when the relay's
+`welcome` (or `paired`) on that connection lists it. A relay that leaves the field out gets the same `hello` as
+today. That matters because `HelperProviderStatus.id` is the enum `HelperProviderId`, so one unknown id makes the
+relay refuse the whole hello. The relay sends `providers: ["antigravity"]` once everything below is in place, and
+can stop sending it to switch Gemini off for Links that are online.
+
+**Provider and adapter ids** (`core.ts`, `update-manifest.ts`)
+
+- `HelperProviderId`: add `"antigravity"`.
+- `AdapterId` and `HelperAdapterId`: add `"helper-antigravity"`. `ModelProvider`: add `"google"`.
+- `PROVIDER_RELEASE_SOURCES` and `UpdateManifest.providers` get no entry: the Link downloads and pins no copy of
+  agy. It is the person's own install and updates itself.
+- The kill switch is PostHog flag `kill__bridge__helper-antigravity` (rollout 0%, deployment-wide). It must exist
+  before the next Bridge release: `link-release` refuses to sign a manifest without it.
+
+**`hello.providers[]` for `antigravity`** (`HelperProviderStatus`)
+
+- `pinnedVersion`: the version of the person's agy (`agy --version`, e.g. `1.5.20`). A ticket's `pin` must equal it,
+  as for the others. agy updates itself, so the next hello reports the new version.
+- `signedIn`: agy's own ACP `session/new` answered (it answers `Authentication required` when nobody is signed in).
+- `accountType`: agy's tier id (`session/new` `_meta.antigravity.tier.id`), e.g. `free-tier`. No `orgId`, no
+  `accountEmail`: agy doesn't say which Google account it is. No business plan types (`BUSINESS_ACCOUNT_TYPES`
+  gets no entry), so `business_only` firms never route to it.
+- New optional field, `models: z.array(ModelId).optional()`: the model ids agy offers
+  this account (its model option's values, e.g. `gemini-4-hydrogen`). Which models a plan has depends on the plan,
+  so the router picks a ticket's `model` from this list, not from a fixed default. The Link refuses a model agy
+  doesn't offer with `policy/model_not_available`.
+
+**Tickets and launch profiles.** These work as for Codex: `adapter: "helper-antigravity"`, `pin`, `model` and
+`accountTypes`. The profile's `systemPrompt` is appended to agy's own system prompt (ACP
+`_meta.antigravity.systemPrompt.append`); it is never put in its place. `effort` sets agy's thinking level (`max`
+runs at the highest agy offers). `firmary` gives agy Firmary's MCP server. `web_search` is agy's own and always
+there, because the Link doesn't strip agy's tools. `maxTurns` is ignored, since agy runs its own loop. The
+`claudeCode` and `codex` blocks are ignored. agy asks before it acts on the computer, and the Link declines;
+Firmary's own MCP tools are allowed.
+
+**Error patterns the server must handle** (stream `error`, never retried by the Link)
+
+| Class / pattern | Meaning | What Firmary does |
+| --- | --- | --- |
+| `auth/account_suspended` | Google suspended the person's Antigravity access | Tell the person and point to Google's appeal; don't retry or move the work to another account (terms checklist T8) |
+| `auth/not_logged_in` | agy isn't signed in | Offer Sign in to Gemini |
+| `rate_limit/usage_limit` (after a `limit` event) | The plan's quota is used up | Wait for the reset; don't retry sooner |
+| `rate_limit/rate_limit` | Google asked agy to slow down | Back off before any retry |
+| `policy/prompt_extension_unsupported` | This agy doesn't offer the system-prompt append | Ask the person to update agy |
+| `policy/model_not_available` | The ticket's model isn't on the person's plan | Pick from `hello` `models` |
+
+**Sign-in** (`signin` and `signin_step` with `provider: "antigravity"`): kind `paste_code` with `pasteCode: true`
+on any computer. The link is Google's own (`https://accounts.google.com/o/oauth2/auth?…`), printed by
+`agy acp --login`. The code Google's page shows comes back as `signin_code` and goes to agy's standard input.
+`signout` runs agy's own ACP `logout`.
+
+**Firmary's screens.** Settings › Connections shows Gemini for a device whose hello reports `antigravity`. If its
+`pinnedVersion` is absent, it says to install the Antigravity app (agy) from antigravity.google. Otherwise it shows
+Sign in to Gemini or the plan. The router offers `helper-antigravity` behind its own rollout flag.
+
 ## Not covered here
 
 The other task reconciling the schemas will find these older differences between this Helper and S1. They predate
