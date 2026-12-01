@@ -14,11 +14,11 @@ var patterns = []struct {
 	class, name string
 	re          *regexp.Regexp
 }{
-	{protocol.ClassAuth, "account_suspended", regexp.MustCompile(`(?i)(account|access) (has been |was |is )?(suspended|disabled|restricted|blocked)|suspended for (a )?(terms of service|tos) violation|(terms of service|tos) violation`)},
+	{protocol.ClassAuth, "account_suspended", regexp.MustCompile(`(?i)(account|access) (has been |was |is )?(suspended|disabled|restricted|blocked)|disabled in this account|(terms of service|tos) violation|violation of (the )?(terms of service|tos)`)},
 	{protocol.ClassAuth, "not_logged_in", regexp.MustCompile(`(?i)authentication required|not (logged|signed) in|unauthenticated|please (log|sign) ?in|--login|invalid_grant|reauth`)},
 	{protocol.ClassAuth, "unauthorized", regexp.MustCompile(`(?i)unauthori[sz]ed|\b401\b|\b403\b|forbidden|permission denied`)},
-	{protocol.ClassRateLimit, "usage_limit", regexp.MustCompile(`(?i)exhausted your capacity|quota|usage limit|limit reached|out of credits`)},
-	{protocol.ClassRateLimit, "rate_limit", regexp.MustCompile(`(?i)resource.?exhausted|rate.?limit|\b429\b|too many requests`)},
+	{protocol.ClassRateLimit, "usage_limit", regexp.MustCompile(`(?i)exhausted your capacity|quota will reset|usage limit|limit reached|out of credits`)},
+	{protocol.ClassRateLimit, "rate_limit", regexp.MustCompile(`(?i)resource.?(has been )?exhausted|rate.?limit|\b429\b|too many requests`)},
 	{protocol.ClassPolicy, "model_not_available", regexp.MustCompile(`(?i)not among the models|model.*(not supported|not found|does not exist|not available)|unknown model|invalid model`)},
 	{protocol.ClassPolicy, "context_too_long", regexp.MustCompile(`(?i)context (window|length)|prompt is too long|input token count`)},
 	{protocol.ClassTransient, "overloaded", regexp.MustCompile(`(?i)no capacity|overloaded|\b503\b|\b529\b|unavailable`)},

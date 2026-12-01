@@ -209,6 +209,13 @@ func TestStatusIsAskedOfAgyRarely(t *testing.T) {
 	if _, err := d.Status(ctx, p); err != nil || sessions() != before+1 {
 		t.Fatalf("after the TTL agy was asked %d times, %v", sessions()-before, err)
 	}
+	// A status asked before a sign-out (forget) that finishes after it isn't kept.
+	gen := d.generation(p)
+	d.forget(p)
+	d.remember(p, gen, fakeVersion, driver.ProviderStatus{Installed: fakeVersion, SignedIn: true})
+	if _, err := d.Status(ctx, p); err != nil || sessions() != before+2 {
+		t.Fatalf("a status from before the forget was kept: agy asked %d times, %v", sessions()-before, err)
+	}
 }
 
 // TestTurnNeedsAgysPromptExtension: without agy offering to append a system prompt, the turn doesn't run rather than
@@ -324,13 +331,15 @@ func TestEnvKeepsAgyToTheProfile(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	for text, want := range map[string]string{
-		"Authentication required":                                           "not_logged_in",
-		"You have exhausted your capacity on this model.":                   "usage_limit",
-		"RESOURCE_EXHAUSTED (429)":                                          "rate_limit",
-		"This account has been suspended for a Terms of Service violation.": "account_suspended",
-		`selected model "gemini-9" is not among the models`:                 "model_not_available",
-		"No capacity available for model":                                   "overloaded",
-		"something nobody expected":                                         "unclassified",
+		"Authentication required":                                                           "not_logged_in",
+		"You have exhausted your capacity on this model.":                                   "usage_limit",
+		"RESOURCE_EXHAUSTED (429)":                                                          "rate_limit",
+		"Resource has been exhausted (e.g. check quota).":                                   "rate_limit",
+		"This service has been disabled in this account for violation of Terms of Service.": "account_suspended",
+		"This account has been suspended for a Terms of Service violation.":                 "account_suspended",
+		`selected model "gemini-9" is not among the models`:                                 "model_not_available",
+		"No capacity available for model":                                                   "overloaded",
+		"something nobody expected":                                                         "unclassified",
 	} {
 		if _, got := Classify(text); got != want {
 			t.Errorf("%q: %s, want %s", text, got, want)

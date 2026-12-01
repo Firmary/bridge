@@ -84,6 +84,7 @@ type Driver struct {
 	version string
 	seen    binaryStamp
 	status  map[string]cachedStatus // by profile directory
+	gen     map[string]uint64       // by profile directory, see generation
 }
 
 type binaryStamp struct {
@@ -228,36 +229,51 @@ func (d *Driver) command(ctx context.Context, bin string, p driver.Profile, dir 
 	return cmd
 }
 
+// generation is profile p's status generation. forget moves it on, so a status agy was asked before a sign-in,
+// sign-out or failed turn is never kept after it.
+func (d *Driver) generation(p driver.Profile) uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.gen[p.Dir]
+}
+
 // forget drops profile p's cached status, so the next Status asks agy.
 func (d *Driver) forget(p driver.Profile) {
 	d.mu.Lock()
 	delete(d.status, p.Dir)
+	if d.gen == nil {
+		d.gen = map[string]uint64{}
+	}
+	d.gen[p.Dir]++
 	d.mu.Unlock()
 }
 
-// remember keeps st as profile p's status, asked of agy now under version.
-func (d *Driver) remember(p driver.Profile, version string, st driver.ProviderStatus) {
-	d.mu.Lock()
-	if d.status == nil {
-		d.status = map[string]cachedStatus{}
-	}
-	d.status[p.Dir] = cachedStatus{at: d.now(), version: version, st: st, ttl: StatusTTL}
-	d.mu.Unlock()
+// remember keeps st as profile p's status, asked of agy under version while the generation was gen.
+func (d *Driver) remember(p driver.Profile, gen uint64, version string, st driver.ProviderStatus) {
+	d.keep(p, gen, cachedStatus{version: version, st: st, ttl: StatusTTL})
 }
 
 // rememberFailure keeps a failed status check, so agy isn't asked again at once (terms checklist T11). A suspension
 // is kept as long as a status: nothing asks Google about a suspended account more often (T8).
-func (d *Driver) rememberFailure(p driver.Profile, version string, err error) {
+func (d *Driver) rememberFailure(p driver.Profile, gen uint64, version string, err error) {
 	ttl := StatusRetry
 	if f, ok := err.(*driver.Failure); ok && f.Class == protocol.ClassAuth {
 		ttl = StatusTTL
 	}
+	d.keep(p, gen, cachedStatus{version: version, st: driver.ProviderStatus{Installed: version}, err: err, ttl: ttl})
+}
+
+func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.gen[p.Dir] != gen {
+		return
+	}
 	if d.status == nil {
 		d.status = map[string]cachedStatus{}
 	}
-	d.status[p.Dir] = cachedStatus{at: d.now(), version: version, st: driver.ProviderStatus{Installed: version}, err: err, ttl: ttl}
-	d.mu.Unlock()
+	c.at = d.now()
+	d.status[p.Dir] = c
 }
 
 // Status reports the profile's sign-in as agy itself reports it: an ACP session/new, which agy answers with
@@ -280,18 +296,22 @@ func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderS
 	if err := makeDirs(p); err != nil {
 		return driver.ProviderStatus{Installed: version}, err
 	}
+	gen := d.generation(p)
+	pctx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	st := driver.ProviderStatus{Installed: version}
 	s, signedIn, err := d.probe(ctx, bin, p)
 	if err != nil {
-		d.rememberFailure(p, version, err)
+		if pctx.Err() == nil { // the caller giving up says nothing about agy
+			d.rememberFailure(p, gen, version, err)
+		}
 		return st, err
 	}
 	if signedIn {
 		st.SignedIn, st.AccountType, st.Models = true, s.Tier, s.Models
 	}
-	d.remember(p, version, st)
+	d.remember(p, gen, version, st)
 	return st, nil
 }
 
@@ -415,6 +435,9 @@ func (d *Driver) SignIn(ctx context.Context, p driver.Profile, kind string, ui d
 	// A status asked while the person was signing in said signed out: ask agy again.
 	d.forget(p)
 	st, err := d.Status(context.WithoutCancel(ctx), p)
+	if f, ok := err.(*driver.Failure); ok {
+		return f // signed in to a suspended account: said as it is (T8)
+	}
 	if err != nil || !st.SignedIn {
 		return &driver.Failure{Class: protocol.ClassAuth, Pattern: "not_signed_in"}
 	}

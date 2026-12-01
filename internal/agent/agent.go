@@ -432,17 +432,17 @@ func (a *Agent) CancelPairing() {
 // waits for a new code. Without a running connection (the unpair command) it deletes the files itself.
 func (a *Agent) Unpair() error {
 	a.cancelSignIns()
-	defer a.SignOutOthers(context.Background())
 	a.mu.Lock()
 	c := a.client
 	a.mu.Unlock()
 	if c != nil {
-		return c.Unpair()
+		return c.Unpair() // the session deletes the pairing as it ends, then ShowUnpaired signs the others out
 	}
 	a.ForgetNames()
 	if err := pairing.Delete(a.PairingPath()); err != nil {
 		return err
 	}
+	a.SignOutOthers(context.Background())
 	if err := devicekey.Delete(a.KeyPath()); err != nil {
 		return err
 	}

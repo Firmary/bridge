@@ -100,6 +100,7 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	if t.MaxOutputTokens <= 0 || t.MaxOutputTokens > MaxOutputTokensCap {
 		return fail(protocol.ClassPolicy, "max_output_tokens_invalid")
 	}
+	gen := d.generation(p)
 	firmary := t.Launch.HasTool(launch.ToolFirmary)
 	if firmary != (t.Firmary != nil) {
 		return fail(protocol.ClassPolicy, string(launch.ReasonFirmaryInvalid))
@@ -258,7 +259,7 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	}
 	// The plan agy reports with each session keeps the status fresh at no cost.
 	if version, _ := d.Installed(); version != "" {
-		d.remember(p, version, driver.ProviderStatus{Installed: version, SignedIn: true, AccountType: s.Tier, Models: s.Models})
+		d.remember(p, gen, version, driver.ProviderStatus{Installed: version, SignedIn: true, AccountType: s.Tier, Models: s.Models})
 	}
 	emit(protocol.Done(s.ID, tok))
 	return nil
