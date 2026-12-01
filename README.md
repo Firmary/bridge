@@ -156,7 +156,7 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   to the paired person's own folder in the Link's data directory, so one person's Google sign-in serves only them
   (a sign-in left from an earlier pairing is signed out and deleted when someone else pairs). agy does its own
   sign-in (`agy acp --login`: a Google link, then the code Google's page shows, pasted into Firmary or the terminal),
-  its own tokens, models and quota; the Link only asks it who is signed in, which plan and which models (ACP
+  its own tokens, models and quota; the Link only asks it whether someone is signed in, which plan and which models (ACP
   `initialize` and `session/new`; the answer is kept 10 minutes, and dropped after a sign-in, a sign-out or a turn refused for sign-in or quota) and never opens a
   file of agy's (a test scans the package for file reads). A turn keeps agy's own agent loop, tools and system
   prompt: Firmary's instructions go in only through agy's documented system-prompt extension (`systemPrompt.append`,

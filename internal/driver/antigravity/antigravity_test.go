@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,6 +215,31 @@ func TestStatusIsAskedOfAgyRarely(t *testing.T) {
 	if _, err := d.Status(ctx, p); err != nil || sessions() != before+1 {
 		t.Fatalf("after the TTL agy was asked %d times, %v", sessions()-before, err)
 	}
+	// Status checks at the same moment start agy once.
+	d.forget(p)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := d.Status(ctx, p); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if sessions() != before+2 {
+		t.Fatalf("4 status checks at once asked agy %d times", sessions()-before-1)
+	}
+	before++
+	// A status asked before another process signed in or out (ForgetAll) isn't kept.
+	gen0 := d.generation(p)
+	d.ForgetAll()
+	d.remember(p, gen0, fakeVersion, driver.ProviderStatus{Installed: fakeVersion, SignedIn: true})
+	if _, err := d.Status(ctx, p); err != nil || sessions() != before+2 {
+		t.Fatalf("a status from before ForgetAll was kept: agy asked %d times, %v", sessions()-before, err)
+	}
+	before++
 	// A status asked before a sign-out (forget) that finishes after it isn't kept.
 	gen := d.generation(p)
 	d.forget(p)

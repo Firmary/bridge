@@ -421,7 +421,9 @@ can stop sending it to switch Gemini off for Links that are online.
 - `PROVIDER_RELEASE_SOURCES` and `UpdateManifest.providers` get no entry: the Link downloads and pins no copy of
   agy. It is the person's own install and updates itself.
 - The kill switch is PostHog flag `kill__bridge__helper-antigravity` (rollout 0%, deployment-wide). It must exist
-  before the next Bridge release: `link-release` refuses to sign a manifest without it.
+  before the next Bridge release: with `POSTHOG_FLAGS_SECRET_KEY` set, `link-release` refuses to sign a manifest
+  without it. Without that key it doesn't read the flags and signs an empty `disabledAdapters`; an hourly re-sign that
+  can't read them keeps (and re-signs) the list already signed, then fails the run.
 
 **`hello.providers[]` for `antigravity`** (`HelperProviderStatus`)
 
@@ -454,6 +456,8 @@ Firmary's own MCP tools are allowed.
 | `rate_limit/rate_limit` | Google asked agy to slow down | Back off before any retry |
 | `policy/prompt_extension_unsupported` | This agy doesn't offer the system-prompt append | Ask the person to update agy |
 | `policy/model_not_available` | The ticket's model isn't on the person's plan | Pick from `hello` `models` |
+| `policy/permission_mode_unavailable` | agy couldn't put the session in its default mode, the one that asks before edits and commands | Ask the person to update agy |
+| `auth/other_sign_in_pending` | An earlier person's Gemini sign-in on this computer isn't signed out yet (the Link retries at each connection) | Say Gemini is unavailable on this computer for now; don't offer sign-in |
 
 **Sign-in** (`signin` and `signin_step` with `provider: "antigravity"`): kind `paste_code` with `pasteCode: true`
 on any computer. The link is Google's own (`https://accounts.google.com/o/oauth2/auth?…`), printed by

@@ -5,6 +5,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -250,7 +251,11 @@ func (h *Helper) Hello(ctx context.Context, rec pairing.Record, relayProviders [
 		infos = append(infos, reported)
 		go func() {
 			<-c.done
-			if c.err == nil && !sameInfo(providerInfo(id, c.st), reported) && h.Changed != nil {
+			// A check that named a sign-in problem (Gemini's account_suspended) after a hello that said signed in
+			// changes the report too: the next hello reports the provider's status as it now stands.
+			var f *driver.Failure
+			named := errors.As(c.err, &f) && f.Class == protocol.ClassAuth && reported.SignedIn
+			if (c.err == nil && !sameInfo(providerInfo(id, c.st), reported) || named) && h.Changed != nil {
 				h.Changed()
 			}
 		}()

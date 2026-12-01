@@ -173,7 +173,7 @@ func Open(o Options) (*Agent, error) {
 	tickets.Remember(filepath.Join(a.EnvDir, "used-tickets.json"))
 	a.Helper = &helper.Helper{
 		Providers: []helper.Provider{{Adapter: helper.AdapterClaudeCode, Driver: a.Claude}, {Adapter: helper.AdapterCodex, Driver: a.Codex},
-			{Adapter: helper.AdapterAntigravity, Driver: a.Gemini}},
+			{Adapter: helper.AdapterAntigravity, Driver: gemini{a.Gemini, a}}},
 		Verifier: tickets, DataDir: a.EnvDir, Version: o.Version, Ring: o.Ring, Env: o.EnvName, Log: log,
 		Disabled: a.Updater.Disabled, HelloExtra: a.helloExtra,
 		// A status check that outlasted hello changes only this process's report, so no other process is told.
@@ -193,7 +193,7 @@ func (a *Agent) driver(id string) driver.SignInDriver {
 	case codex.ID:
 		return a.Codex
 	case antigravity.ID:
-		return a.Gemini
+		return gemini{a.Gemini, a}
 	}
 	return a.Claude
 }
@@ -366,6 +366,9 @@ func (a *Agent) watchRefresh(ctx context.Context, out chan<- struct{}) {
 			m := mtime()
 			if m.Equal(last) && time.Since(periodic) < 15*time.Minute {
 				continue
+			}
+			if !m.Equal(last) {
+				a.Gemini.ForgetAll() // a sign-in or sign-out in another process: ask agy again
 			}
 			last = m
 		}

@@ -85,6 +85,8 @@ type Driver struct {
 	seen    binaryStamp
 	status  map[string]cachedStatus // by profile directory
 	gen     map[string]uint64       // by profile directory, see generation
+	epoch   uint64                  // moved on by ForgetAll, part of every generation
+	probing map[string]*sync.Mutex  // by profile directory: one status check of agy at a time
 }
 
 type binaryStamp struct {
@@ -234,7 +236,16 @@ func (d *Driver) command(ctx context.Context, bin string, p driver.Profile, dir 
 func (d *Driver) generation(p driver.Profile) uint64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.gen[p.Dir]
+	return d.gen[p.Dir] + d.epoch
+}
+
+// ForgetAll drops every profile's cached status: another process (a sign-in or sign-out in the terminal) may have
+// changed one.
+func (d *Driver) ForgetAll() {
+	d.mu.Lock()
+	clear(d.status)
+	d.epoch++
+	d.mu.Unlock()
 }
 
 // forget drops profile p's cached status, so the next Status asks agy.
@@ -266,7 +277,7 @@ func (d *Driver) rememberFailure(p driver.Profile, gen uint64, version string, e
 func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.gen[p.Dir] != gen {
+	if d.gen[p.Dir]+d.epoch != gen {
 		return
 	}
 	if d.status == nil {
@@ -287,11 +298,29 @@ func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderS
 	if bin == "" {
 		return driver.ProviderStatus{}, nil
 	}
+	cached := func() (driver.ProviderStatus, error, bool) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		c, ok := d.status[p.Dir]
+		return c.st, c.err, ok && c.version == version && d.now().Sub(c.at) < c.ttl
+	}
+	if st, err, ok := cached(); ok {
+		return st, err
+	}
+	// One check of agy per profile at a time: a caller that waited takes the answer the check before it kept.
 	d.mu.Lock()
-	c, ok := d.status[p.Dir]
+	if d.probing == nil {
+		d.probing = map[string]*sync.Mutex{}
+	}
+	if d.probing[p.Dir] == nil {
+		d.probing[p.Dir] = &sync.Mutex{}
+	}
+	one := d.probing[p.Dir]
 	d.mu.Unlock()
-	if ok && c.version == version && d.now().Sub(c.at) < c.ttl {
-		return c.st, c.err
+	one.Lock()
+	defer one.Unlock()
+	if st, err, ok := cached(); ok {
+		return st, err
 	}
 	if err := makeDirs(p); err != nil {
 		return driver.ProviderStatus{Installed: version}, err
