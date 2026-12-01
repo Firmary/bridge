@@ -430,8 +430,8 @@ can stop sending it to switch Gemini off for Links that are online.
 - `pinnedVersion`: the version of the person's agy (`agy --version`, e.g. `1.5.20`). A ticket's `pin` must equal it,
   as for the others. agy updates itself, so the next hello reports the new version.
 - `signedIn`: agy's own ACP `session/new` answered (it answers `Authentication required` when nobody is signed in).
-- `accountType`: agy's tier id (`session/new` `_meta.antigravity.tier.id`), e.g. `free-tier`. No `orgId`, no
-  `accountEmail`: agy doesn't say which Google account it is. No business plan types (`BUSINESS_ACCOUNT_TYPES`
+- `accountType`: agy's tier id (`session/new` `_meta.antigravity.tier.id`), e.g. `free-tier`. No `orgId`.
+  `accountEmail` is the Google account agy named at its last sign-in through the Link (§12). No business plan types (`BUSINESS_ACCOUNT_TYPES`
   gets no entry), so `business_only` firms never route to it.
 - New optional field, `models: z.array(ModelId).optional()`: the model ids agy offers
   this account (its model option's values, e.g. `gemini-4-hydrogen`). Which models a plan has depends on the plan,
@@ -452,7 +452,7 @@ Firmary's own MCP tools are allowed.
 | --- | --- | --- |
 | `auth/account_suspended` | Google suspended the person's Antigravity access | Tell the person and point to Google's appeal; don't retry or move the work to another account (terms checklist T8) |
 | `auth/not_logged_in` | agy isn't signed in | Offer Sign in to Gemini |
-| `rate_limit/usage_limit` (after a `limit` event) | The plan's quota is used up | Wait for the reset; don't retry sooner |
+| `rate_limit/usage_limit` (after a `limit` event) | The plan's quota is used up | Wait for the reset (the `limit` event's `resetsAt`, §12); don't retry sooner |
 | `rate_limit/rate_limit` | Google asked agy to slow down | Back off before any retry |
 | `policy/prompt_extension_unsupported` | This agy doesn't offer the system-prompt append | Ask the person to update agy |
 | `policy/model_not_available` | The ticket's model isn't on the person's plan | Pick from `hello` `models` |
@@ -467,6 +467,41 @@ on any computer. The link is Google's own (`https://accounts.google.com/o/oauth2
 **Firmary's screens.** Settings › Connections shows Gemini for a device whose hello reports `antigravity`. If its
 `pinnedVersion` is absent, it says to install the Antigravity app (agy) from antigravity.google. Otherwise it shows
 Sign in to Gemini or the plan. The router offers `helper-antigravity` behind its own rollout flag.
+
+## 12. Gemini: when the quota comes back, and which Google account (terms checklist T11 and G10)
+
+No schema change: both use fields the contract already has. Both come only from what agy itself prints; the Link
+reads no file of agy's, calls no Google endpoint and starts no extra agy process for them.
+
+**`limit.resetsAt` for `antigravity`** (stream event `limit`, the field Claude Code's limits already use)
+
+When agy refuses a turn because the plan's quota is used up, it passes on Google's words: "You have exhausted your
+capacity on this model. Your quota will reset after 2h31m4s." The Link reads the wait after "reset after" (or "reset
+in"), adds it to the time of the refusal, rounds up to the second and sends it as `resetsAt` (RFC 3339, UTC, e.g.
+`2026-12-01T11:31:04Z`) on the `limit` event before `error` `rate_limit/usage_limit`. When agy gives no wait in that
+form, `resetsAt` is left out, as before. Firmary holds the account until `resetsAt` and must not send it a Gemini
+turn sooner. The Link never retries.
+
+**`hello.providers[].accountEmail` for `antigravity`** (`HelperProviderStatus.accountEmail`, already optional)
+
+agy names the Google account in one place only: the line `agy acp --login` prints when the person's code is accepted,
+`Successfully authenticated as <email>.` (agy 1.5.20; `Already authenticated as …` and `Logged in as …` are read
+too). Its status (`session/new`), `-p /usage` and `models` don't name it. The Link keeps that email, lower-case, as
+its own record in the paired person's profile folder (outside the `HOME` agy keeps its files in) and reports it:
+
+- with `signedIn: true`, as for the other providers;
+- with `signedIn: false` when the status check found the account suspended (`auth/account_suspended`), so Firmary
+  knows which Google account Google suspended. This is the only case where `accountEmail` comes with `signedIn: false`.
+
+A sign-in through the Link (Firmary's Sign in to Gemini or `firmary-link sign-in gemini`) replaces the record, and
+drops it when agy's output names no account; agy's own sign-out drops it. A Link older than this one, or a profile
+signed in before it, reports no `accountEmail` until the next sign-in.
+
+**Server rule (G10, safe reading per D1011).** Firmary records the suspended account's `accountEmail` with the
+suspension and clears the suspension only when a later hello for that person reports `signedIn: true` with the same
+`accountEmail` (compare case-insensitively). A sign-in with a different account, or with no `accountEmail`, leaves
+the suspension in place; the copy says to sign back in "with the same Google account" once Google reinstates it. A
+suspension recorded without an account (from a Link older than this one) can't be matched, so it stays too.
 
 ## Not covered here
 

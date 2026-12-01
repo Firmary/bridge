@@ -158,7 +158,9 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   sign-in (`agy acp --login`: a Google link, then the code Google's page shows, pasted into Firmary or the terminal),
   its own tokens, models and quota; the Link only asks it whether someone is signed in, which plan and which models (ACP
   `initialize` and `session/new`; the answer is kept 10 minutes, and dropped after a sign-in, a sign-out or a turn refused for sign-in or quota) and never opens a
-  file of agy's (a test scans the package for file reads). A turn keeps agy's own agent loop, tools and system
+  file of agy's (a test scans the package for file reads). The Google account is the one agy names when its sign-in
+  finishes ("Successfully authenticated as …"), kept in the person's folder outside agy's `HOME`, and a used-up
+  quota's reset time is read from agy's refusal ("Your quota will reset after 2h31m4s."; SCHEMA-CHANGES.md §12). A turn keeps agy's own agent loop, tools and system
   prompt: Firmary's instructions go in only through agy's documented system-prompt extension (`systemPrompt.append`,
   and only when agy offers it, else the turn is refused), Firmary's tools only as an MCP server in `session/new`.
   The session runs in agy's default mode, which asks before edits and commands (agy's Auto mode would read and edit

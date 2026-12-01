@@ -86,7 +86,8 @@ func TestSignInStatusTurnSignOut(t *testing.T) {
 		t.Fatalf("sign-in step %+v", step)
 	}
 	st, err = d.Status(ctx, p)
-	if err != nil || !st.SignedIn || st.AccountType != fakeTier || !slices.Equal(st.Models, []string{"gemini-4-neon", "gemini-4-hydrogen"}) {
+	if err != nil || !st.SignedIn || st.AccountType != fakeTier || !slices.Equal(st.Models, []string{"gemini-4-neon", "gemini-4-hydrogen"}) ||
+		st.AccountEmail != fakeAccount {
 		t.Fatalf("after sign-in: %+v %v", st, err)
 	}
 
@@ -102,6 +103,10 @@ func TestSignInStatusTurnSignOut(t *testing.T) {
 	if events[0].T != protocol.EvStart || text.String() != "Acme LLC has signed its engagement letter." || last.T != protocol.EvDone ||
 		last.Tokens == nil || last.Tokens.Input != 12415 || last.Tokens.Output != 159 || last.Tokens.CacheRead != 8152 {
 		t.Fatalf("events %+v", events)
+	}
+	// The status the turn refreshed keeps the Google account.
+	if st, err := d.Status(ctx, p); err != nil || st.AccountEmail != fakeAccount {
+		t.Fatalf("after the turn: %+v %v", st, err)
 	}
 
 	var sawNew, sawModel, sawEffort, sawMode bool
@@ -162,7 +167,7 @@ func TestSignInStatusTurnSignOut(t *testing.T) {
 	if err := d.SignOut(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := d.Status(ctx, p); err != nil || st.SignedIn {
+	if st, err := d.Status(ctx, p); err != nil || st.SignedIn || st.AccountEmail != "" || recordedAccount(p) != "" {
 		t.Fatalf("after sign-out: %+v %v", st, err)
 	}
 	for _, e := range events {
@@ -287,6 +292,8 @@ func TestTurnNeedsAgysPromptExtension(t *testing.T) {
 func TestRefusalsAreNamedAndNotRetried(t *testing.T) {
 	for mode, want := range map[string]string{"quota": "usage_limit", "suspended": "account_suspended"} {
 		d, p, log := fake(t, mode)
+		now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+		d.now = func() time.Time { return now }
 		if _, err := signIn(t, d, p, goodCode); err != nil && mode != "suspended" {
 			t.Fatal(err)
 		}
@@ -299,8 +306,11 @@ func TestRefusalsAreNamedAndNotRetried(t *testing.T) {
 		if err == nil || last.T != protocol.EvError || last.Pattern != want {
 			t.Fatalf("%s: %v %+v", mode, err, events)
 		}
-		if mode == "quota" && !slices.ContainsFunc(events, func(e protocol.StreamEvent) bool { return e.T == protocol.EvLimit }) {
-			t.Fatalf("quota without a limit event: %+v", events)
+		// agy's "Your quota will reset after 2h31m4s." is the limit's resetsAt, so Firmary holds the account till then.
+		if mode == "quota" && !slices.ContainsFunc(events, func(e protocol.StreamEvent) bool {
+			return e.T == protocol.EvLimit && e.ResetsAt == "2026-12-01T11:31:04Z"
+		}) {
+			t.Fatalf("quota without a limit event at agy's reset time: %+v", events)
 		}
 		prompts := 0
 		for _, m := range log() {
@@ -313,10 +323,12 @@ func TestRefusalsAreNamedAndNotRetried(t *testing.T) {
 		}
 		if mode == "suspended" {
 			// Status names the suspension rather than "signed out" (T8), and doesn't ask agy again within the TTL.
+			// It also names the Google account agy signed in as, so Firmary lifts the suspension only for that
+			// account signing back in (G10).
 			status := func() {
-				_, err := d.Status(context.Background(), p)
-				if f, ok := err.(*driver.Failure); !ok || f.Pattern != "account_suspended" {
-					t.Fatalf("status of a suspended account: %v", err)
+				st, err := d.Status(context.Background(), p)
+				if f, ok := err.(*driver.Failure); !ok || f.Pattern != "account_suspended" || st.SignedIn || st.AccountEmail != fakeAccount {
+					t.Fatalf("status of a suspended account: %+v %v", st, err)
 				}
 			}
 			status()
@@ -329,10 +341,15 @@ func TestRefusalsAreNamedAndNotRetried(t *testing.T) {
 	}
 }
 
-// TestOpensNoFile: the driver never opens, reads or lists a file. agy's sign-in (antigravity-oauth-token,
+// TestOpensNoFile: the driver never opens, reads or lists a file of agy's. agy's sign-in (antigravity-oauth-token,
 // acp_token.json, the keychain) stays inside agy (terms checklist T1); everything about the account comes from agy's
-// own ACP answers. Deleting a profile after agy's own sign-out (agent.SignOutOthers) reads nothing either.
+// own ACP answers and sign-in output. Deleting a profile after agy's own sign-out (agent.SignOutOthers) reads nothing
+// either. The one file read is the Link's own record of the account agy named (recordedAccount), outside agy's HOME.
 func TestOpensNoFile(t *testing.T) {
+	p := driver.Profile{Dir: filepath.Join("profiles", "u", ID)}
+	if rel, err := filepath.Rel(home(p), accountFile(p)); err != nil || !strings.HasPrefix(rel, "..") {
+		t.Fatalf("the account record %s is inside agy's HOME", accountFile(p))
+	}
 	banned := map[string]bool{"os.Open": true, "os.OpenFile": true, "os.ReadFile": true, "os.ReadDir": true, "os.DirFS": true,
 		"ioutil.ReadFile": true, "ioutil.ReadDir": true, "filepath.Walk": true, "filepath.WalkDir": true, "fs.ReadFile": true,
 		"fs.WalkDir": true, "filepath.Glob": true}
@@ -346,10 +363,17 @@ func TestOpensNoFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		fn := ""
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.FuncDecl:
+				fn = n.Name.Name
 			case *ast.SelectorExpr:
-				if id, ok := n.X.(*ast.Ident); ok && banned[id.Name+"."+n.Sel.Name] {
+				id, ok := n.X.(*ast.Ident)
+				if ok && fn == "recordedAccount" && id.Name+"."+n.Sel.Name == "os.ReadFile" {
+					break
+				}
+				if ok && banned[id.Name+"."+n.Sel.Name] {
 					t.Errorf("%s: %s.%s reads files", fset.Position(n.Pos()), id.Name, n.Sel.Name)
 				}
 			case *ast.BasicLit:
@@ -411,5 +435,57 @@ func TestNotInstalled(t *testing.T) {
 	var last protocol.StreamEvent
 	if d.Run(context.Background(), p, firmaryTurn(), func(e protocol.StreamEvent) { last = e }) == nil || last.Pattern != "provider_not_installed" {
 		t.Fatalf("%+v", last)
+	}
+}
+
+// TestResetsAt reads when the quota comes back from agy's own words, rounded up to the second, and nothing else.
+func TestResetsAt(t *testing.T) {
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for said, want := range map[string]string{
+		// As agy 1.5.x refuses a turn once the plan's quota is used up (Google's words, passed on by agy).
+		"You have exhausted your capacity on this model. Your quota will reset after 2h31m4s.": "2026-12-01T11:31:04Z",
+		`{"message":"Your quota will reset after 18h3m5.25s."}`:                                "2026-12-02T03:03:06Z",
+		"Your quota will reset in 45s.":                                                        "2026-12-01T09:00:45Z",
+		"You have exhausted your quota on this model.":                                         "",
+		"Your quota will reset in 3 hours.":                                                    "",
+		"Resource has been exhausted (e.g. check quota).":                                      "",
+	} {
+		if got := resetsAt(said, now); got != want {
+			t.Errorf("%q: %q, want %q", said, got, want)
+		}
+	}
+}
+
+// TestSignedInAs reads the Google account only from the line agy prints when its sign-in finishes.
+func TestSignedInAs(t *testing.T) {
+	for out, want := range map[string]string{
+		// agy 1.5.20's `acp --login`, after the code is accepted (the link line shortened).
+		"Open this link in a browser to log in with Google:\n\n  " + fakeLink + "\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\nSuccessfully authenticated as Person@Example.com.\n": "person@example.com",
+		"Already authenticated as a@b.co.\n": "a@b.co",
+		`Logged in as "a@b.co"`:              "a@b.co",
+		// The prompt alone, and a refused code, name no account.
+		"Open this link in a browser to log in with Google:\n\n  " + fakeLink + "\n": "",
+		`login failed: oauth2: "invalid_grant" "Malformed auth code."`:               "",
+		"Logged in.\n": "",
+	} {
+		if got := signedInAs(out); got != want {
+			t.Errorf("%q: %q, want %q", out, got, want)
+		}
+	}
+}
+
+// TestSignInNamingNoAccountDropsTheOldOne: a sign-in whose output names no account leaves no earlier account's email
+// standing, so Firmary never takes another account for the one it suspended.
+func TestSignInNamingNoAccountDropsTheOldOne(t *testing.T) {
+	d, p, _ := fake(t, "quiet-login")
+	if err := makeDirs(p); err != nil {
+		t.Fatal(err)
+	}
+	recordAccount(p, "earlier@example.com")
+	if _, err := signIn(t, d, p, goodCode); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := d.Status(context.Background(), p); err != nil || !st.SignedIn || st.AccountEmail != "" {
+		t.Fatalf("%+v %v", st, err)
 	}
 }
