@@ -519,10 +519,6 @@ func (a *App) hidden(p agent.ProviderInfo) bool {
 
 func (a *App) toggleSignIn(id string) {
 	info, _ := agent.ProviderByName(id)
-	if a.Agent.Paused(id) {
-		notify.Show(brand.Name, console.Paused(info.Account))
-		return
-	}
 	a.mu.Lock()
 	cur := a.providers[id]
 	a.mu.Unlock()
@@ -544,6 +540,10 @@ func (a *App) toggleSignIn(id string) {
 		}
 		a.Agent.RefreshHello()
 		a.refreshProviders()
+		return
+	}
+	if a.Agent.Paused(id) { // signing out stays possible; signing in waits for Firmary
+		notify.Show(brand.Name, console.Paused(info.Account))
 		return
 	}
 	if !slices.Contains(d.Kinds(), driver.SignInBrowser) {

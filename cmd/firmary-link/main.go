@@ -505,14 +505,14 @@ func signIn(args []string) error {
 	ctx, stop := signalContext()
 	defer stop()
 	out := &console.Printer{W: os.Stdout, Terminal: true}
+	if a.Paused(p.ID) {
+		return errors.New(console.Paused(p.Account))
+	}
 	if !p.Own && !a.Present(p.ID) {
 		fmt.Printf("Setting up %s (a one-time download)…\n", p.App)
 	}
 	if err := a.Ensure(ctx, p.ID); err != nil {
 		return fmt.Errorf("%s couldn't be set up: %w", p.App, err)
-	}
-	if a.Paused(p.ID) {
-		return errors.New(console.Paused(p.Account))
 	}
 	if p.Own && a.Pin(p.ID).Version == "" {
 		return errors.New(console.OwnAppMissing(p.Account, p.App))
