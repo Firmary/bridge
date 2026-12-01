@@ -142,15 +142,16 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 		}
 		// agy's stderr is whole only once it has exited.
 		c.close()
-		class, pattern := Classify(stderr.String())
+		said := stderr.String()
+		class, pattern := Classify(said)
 		if pattern == "unclassified" {
 			class, pattern = protocol.ClassFatal, "no_result"
 		}
-		return d.failed(p, gen, emit, fail, class, pattern)
+		return d.failed(p, gen, emit, fail, class, pattern, said)
 	}
 	refused := func(e *rpcError) error {
 		class, pattern := Classify(e.text())
-		return d.failed(p, gen, emit, fail, class, pattern)
+		return d.failed(p, gen, emit, fail, class, pattern, e.text())
 	}
 
 	appendPrompt, err := d.initialize(rctx, c)
@@ -277,17 +278,19 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	}
 	// The plan agy reports with each session keeps the status fresh at no cost.
 	if version, _ := d.Installed(); version != "" {
-		d.remember(p, gen, version, driver.ProviderStatus{Installed: version, SignedIn: true, AccountType: s.Tier, Models: s.Models})
+		d.remember(p, gen, version, driver.ProviderStatus{Installed: version, SignedIn: true, AccountType: s.Tier, Models: s.Models,
+			AccountEmail: recordedAccount(p)})
 	}
 	emit(protocol.Done(s.ID, tok))
 	return nil
 }
 
-// failed reports a refused turn. A suspension is kept as the profile's status for StatusTTL, so nothing asks Google
-// about it again sooner (T8); another sign-in or plan problem drops the cached status, so the next status asks agy
-// rather than repeating a stale "signed in". A usage limit says so with a limit event; nothing is retried here
-// (terms checklist T11): Firmary waits for the plan to reset.
-func (d *Driver) failed(p driver.Profile, gen uint64, emit func(protocol.StreamEvent), fail func(class, pattern string) error, class, pattern string) error {
+// failed reports a refused turn; said is agy's text for it, read only for when the quota resets. A suspension is kept
+// as the profile's status for StatusTTL, so nothing asks Google about it again sooner (T8); another sign-in or plan
+// problem drops the cached status, so the next status asks agy rather than repeating a stale "signed in". A usage
+// limit says so with a limit event carrying the reset time agy gave; nothing is retried here (terms checklist T11):
+// Firmary waits until then.
+func (d *Driver) failed(p driver.Profile, gen uint64, emit func(protocol.StreamEvent), fail func(class, pattern string) error, class, pattern, said string) error {
 	switch version, _ := d.Installed(); {
 	case pattern == "account_suspended":
 		d.rememberFailure(p, gen, version, &driver.Failure{Class: class, Pattern: pattern})
@@ -295,8 +298,7 @@ func (d *Driver) failed(p driver.Profile, gen uint64, emit func(protocol.StreamE
 		d.forget(p)
 	}
 	if pattern == "usage_limit" {
-		// agy words when the quota resets only in text, so no resetsAt is sent.
-		emit(protocol.Limit(""))
+		emit(protocol.Limit(resetsAt(said, d.now())))
 	}
 	return fail(class, pattern)
 }

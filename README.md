@@ -20,9 +20,10 @@ what they show is Firmary Bridge.
 
 ## Status
 
-**Beta, unsigned.** Version 0.3.8 is the latest GitHub release: it can run Gemini on the person's own Google plan
-through their own Antigravity app (`agy`), once Firmary's relay names Gemini (see "Gemini on the person's own
-Antigravity" below and SCHEMA-CHANGES.md §11). 0.3.7 got the ChatGPT plan, workspace and email from
+**Beta, unsigned.** Version 0.3.9 is the latest GitHub release: it tells Firmary when a used-up Gemini quota resets
+and which Google account agy signed in with, both from agy's own output (SCHEMA-CHANGES.md §12). 0.3.8 can run Gemini
+on the person's own Google plan through their own Antigravity app (`agy`), once Firmary's relay names Gemini (see
+"Gemini on the person's own Antigravity" below and SCHEMA-CHANGES.md §11). 0.3.7 got the ChatGPT plan, workspace and email from
 Codex itself (`account/read`) instead of reading Codex's sign-in file. 0.3.6 gave a turn Firmary's own tools when Firmary
 turns them on, so the assistant inside Firmary can look up and change the firm's records with exactly the person's
 access, with every change waiting for approval in Firmary. 0.3.5 named the Linux desktop package `firmary-bridge`, stopped Windows
@@ -158,7 +159,9 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   sign-in (`agy acp --login`: a Google link, then the code Google's page shows, pasted into Firmary or the terminal),
   its own tokens, models and quota; the Link only asks it whether someone is signed in, which plan and which models (ACP
   `initialize` and `session/new`; the answer is kept 10 minutes, and dropped after a sign-in, a sign-out or a turn refused for sign-in or quota) and never opens a
-  file of agy's (a test scans the package for file reads). A turn keeps agy's own agent loop, tools and system
+  file of agy's (a test scans the package for file reads). The Google account is the one agy names when its sign-in
+  finishes ("Successfully authenticated as …"), kept in the person's folder outside agy's `HOME`, and a used-up
+  quota's reset time is read from agy's refusal ("Your quota will reset after 2h31m4s."; SCHEMA-CHANGES.md §12). A turn keeps agy's own agent loop, tools and system
   prompt: Firmary's instructions go in only through agy's documented system-prompt extension (`systemPrompt.append`,
   and only when agy offers it, else the turn is refused), Firmary's tools only as an MCP server in `session/new`.
   The session runs in agy's default mode, which asks before edits and commands (agy's Auto mode would read and edit

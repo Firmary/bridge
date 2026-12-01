@@ -22,6 +22,7 @@ const (
 	TokenCanary = "AGY_TOKEN_CANARY_3c91"
 	fakeLink    = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=stand-in.apps.googleusercontent.com&state=s1"
 	fakeTier    = "g1-pro-tier"
+	fakeAccount = "person@example.com"
 	goodCode    = "4/0AVGood-c0de"
 )
 
@@ -66,7 +67,10 @@ func fakeAgy(mode string, args []string) int {
 		}
 		os.MkdirAll(filepath.Dir(fakeSignIn()), 0o700)
 		os.WriteFile(fakeSignIn(), []byte(`{"token":{"access_token":"`+TokenCanary+`"}}`), 0o600)
-		fmt.Println("Logged in as person@example.com")
+		if mode != "quiet-login" {
+			// agy 1.5.20's words once the code is accepted.
+			fmt.Println("Successfully authenticated as Person@Example.com.")
+		}
 		return 0
 	case len(args) == 1 && args[0] == "acp":
 		return fakeACP(mode)

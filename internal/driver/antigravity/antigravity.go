@@ -7,8 +7,8 @@
 //   - agy's sign-in stays inside agy (T1). agy signs in, keeps its token where it chooses (the system keychain, or a
 //     file in the profile's HOME on a computer without one), refreshes it and uses it. This package never opens,
 //     reads, copies or forwards it, and calls no Google endpoint itself: the plan, the models and whether anyone is
-//     signed in come from agy's own ACP session (session/new), and nothing here reads a file of agy's at all
-//     (TestOpensNoFile).
+//     signed in come from agy's own ACP session (session/new), the Google account from the line agy prints when it
+//     signs in, and nothing here reads a file of agy's at all (TestOpensNoFile).
 //   - agy is unmodified and runs its own agent loop with its own tools and system prompt (T2, T4). Firmary's
 //     instructions are appended to agy's prompt with ACP's _meta.antigravity.systemPrompt.append, and only when agy's
 //     initialize answer offers that (T5); Firmary's tools reach agy only as an MCP server given in session/new.
@@ -271,7 +271,17 @@ func (d *Driver) rememberFailure(p driver.Profile, gen uint64, version string, e
 	if f, ok := err.(*driver.Failure); ok && f.Class == protocol.ClassAuth {
 		ttl = StatusTTL
 	}
-	d.keep(p, gen, cachedStatus{version: version, st: driver.ProviderStatus{Installed: version}, err: err, ttl: ttl})
+	d.keep(p, gen, cachedStatus{version: version, st: failedStatus(p, version, err), err: err, ttl: ttl})
+}
+
+// failedStatus is the status a failed check reports. A suspended account keeps its Google account, so Firmary knows
+// which account Google suspended and lifts it only when that same account signs back in (terms checklist G10).
+func failedStatus(p driver.Profile, version string, err error) driver.ProviderStatus {
+	st := driver.ProviderStatus{Installed: version}
+	if f, ok := err.(*driver.Failure); ok && f.Pattern == "account_suspended" {
+		st.AccountEmail = recordedAccount(p)
+	}
+	return st
 }
 
 func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus) {
@@ -288,10 +298,11 @@ func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus) {
 }
 
 // Status reports the profile's sign-in as agy itself reports it: an ACP session/new, which agy answers with
-// "Authentication required" when nobody is signed in, else with the plan (tier) and the models it offers. agy never
-// says which Google account it is signed in to, so no email is reported. A suspended account is an
-// auth/account_suspended Failure, never "signed out", so Firmary tells the person instead of asking them to sign in
-// again (terms checklist T8). The answer is reused for StatusTTL, a failure for StatusRetry.
+// "Authentication required" when nobody is signed in, else with the plan (tier) and the models it offers. agy names
+// the Google account only when it signs in, so the email is the one the Link's last sign-in in this profile recorded
+// (recordedAccount). A suspended account is an auth/account_suspended Failure, never "signed out", so Firmary tells
+// the person instead of asking them to sign in again (terms checklist T8); its status still carries the email. The
+// answer is reused for StatusTTL, a failure for StatusRetry.
 func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderStatus, error) {
 	_ = d.Ensure(ctx, driver.Pin{})
 	version, bin := d.Installed()
@@ -335,10 +346,10 @@ func (d *Driver) Status(ctx context.Context, p driver.Profile) (driver.ProviderS
 		if pctx.Err() == nil { // the caller giving up says nothing about agy
 			d.rememberFailure(p, gen, version, err)
 		}
-		return st, err
+		return failedStatus(p, version, err), err
 	}
 	if signedIn {
-		st.SignedIn, st.AccountType, st.Models = true, s.Tier, s.Models
+		st.SignedIn, st.AccountType, st.Models, st.AccountEmail = true, s.Tier, s.Models, recordedAccount(p)
 	}
 	d.remember(p, gen, version, st)
 	return st, nil
@@ -461,6 +472,9 @@ func (d *Driver) SignIn(ctx context.Context, p driver.Profile, kind string, ui d
 	case runErr != nil:
 		return &driver.Failure{Class: protocol.ClassAuth, Pattern: "signin_failed"}
 	}
+	// The Google account agy just said it signed in as, so Firmary can tell whether a suspended account is the one
+	// signing back in (terms checklist G10).
+	recordAccount(p, sc.account())
 	// A status asked while the person was signing in said signed out: ask agy again.
 	d.forget(p)
 	st, err := d.Status(context.WithoutCancel(ctx), p)
@@ -473,7 +487,9 @@ func (d *Driver) SignIn(ctx context.Context, p driver.Profile, kind string, ui d
 	return nil
 }
 
-// linkScanner finds Google's sign-in link in agy's login output and sends it once. Nothing else is kept.
+// linkScanner reads agy's login output: it finds Google's sign-in link and sends it once, and afterwards the Google
+// account agy says it signed in as (account). The output is kept in memory, bounded, only for that; nothing else in it
+// is passed on.
 type linkScanner struct {
 	mu    sync.Mutex
 	buf   []byte
@@ -484,18 +500,25 @@ type linkScanner struct {
 func (s *linkScanner) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sent || len(s.buf) > 64<<10 {
+	if len(s.buf) > 64<<10 {
 		return len(p), nil
 	}
 	s.buf = append(s.buf, p...)
 	// The link is whole once a line ends after it.
-	if i := bytes.LastIndexByte(s.buf, '\n'); i >= 0 {
+	if i := bytes.LastIndexByte(s.buf, '\n'); i >= 0 && !s.sent {
 		if url := googleSignInRe.Find(s.buf[:i]); url != nil {
 			s.sent = true
 			s.found <- string(url)
 		}
 	}
 	return len(p), nil
+}
+
+// account is the email agy's output says it signed in as, "" if it named none.
+func (s *linkScanner) account() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return signedInAs(string(s.buf))
 }
 
 // SignOut signs agy out of the profile with ACP's logout, agy's own: it removes the sign-in wherever agy keeps it.
@@ -524,6 +547,7 @@ func (d *Driver) SignOut(ctx context.Context, p driver.Profile) error {
 	if _, rerr, err := c.call(ctx, "logout", map[string]any{}); err != nil || rerr != nil {
 		return errors.New("logout failed")
 	}
+	recordAccount(p, "")
 	// A status that was being asked during the logout may have kept "signed in".
 	d.forget(p)
 	return nil

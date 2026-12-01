@@ -566,6 +566,42 @@ func TestHelloDoesNotWaitForSlowProvider(t *testing.T) {
 	}
 }
 
+// suspendedDriver's Status waits until gate closes, then names a suspended account, as Gemini's does.
+type suspendedDriver struct {
+	driver.Driver
+	gate chan struct{}
+}
+
+func (d *suspendedDriver) Status(ctx context.Context, p driver.Profile) (driver.ProviderStatus, error) {
+	<-d.gate
+	return driver.ProviderStatus{Installed: pinVersion, AccountEmail: "person@example.com"},
+		&driver.Failure{Class: protocol.ClassAuth, Pattern: "account_suspended"}
+}
+
+// TestLateSuspensionNamesItsAccount: a status check that outlasts the hello budget and then finds the account
+// suspended sends a refresh hello carrying the suspended account's email, so Firmary knows which Google account it is
+// (terms checklist G10), and only one.
+func TestLateSuspensionNamesItsAccount(t *testing.T) {
+	sd := &suspendedDriver{gate: make(chan struct{})}
+	g := startRig(t, func(h *helper.Helper) {
+		h.HelloBudget = 50 * time.Millisecond
+		sd.Driver = h.Providers[0].Driver
+		h.Providers[0].Driver = sd
+	})
+	if p := g.hello.Providers; len(p) != 1 || p[0].AccountEmail != "" {
+		t.Fatalf("hello while the check runs: %+v", p)
+	}
+	close(sd.gate)
+	if p := recv(t, g.r.Hellos, "refresh hello").Providers[0]; p.SignedIn || p.AccountEmail != "person@example.com" {
+		t.Fatalf("refresh hello %+v", p)
+	}
+	select {
+	case h := <-g.r.Hellos:
+		t.Fatalf("unexpected hello %+v", h)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // countingDriver counts Status calls and signals when a turn starts running.
 type countingDriver struct {
 	driver.Driver

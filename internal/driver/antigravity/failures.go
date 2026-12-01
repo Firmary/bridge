@@ -2,6 +2,8 @@ package antigravity
 
 import (
 	"regexp"
+	"strings"
+	"time"
 
 	"github.com/Firmary/bridge/internal/protocol"
 )
@@ -33,4 +35,22 @@ func Classify(text string) (class, pattern string) {
 		}
 	}
 	return protocol.ClassFatal, "unclassified"
+}
+
+// resetRe finds when agy says the plan's quota comes back. agy passes on Google's words, "You have exhausted your
+// capacity on this model. Your quota will reset after 2h31m4s." (the same text Pixl reads); "reset in" is read too.
+var resetRe = regexp.MustCompile(`(?i)\breset (?:after|in) ([0-9][0-9.hms]*)`)
+
+// resetsAt is when agy's text says the quota resets, as RFC 3339 UTC rounded up to the second so Firmary never tries
+// before agy's own time, or "" if the text gives no wait agy worded as a duration.
+func resetsAt(said string, now time.Time) string {
+	m := resetRe.FindStringSubmatch(said)
+	if m == nil {
+		return ""
+	}
+	wait, err := time.ParseDuration(strings.TrimRight(m[1], "."))
+	if err != nil || wait <= 0 {
+		return ""
+	}
+	return now.Add(wait + time.Second - 1).UTC().Format(time.RFC3339)
 }
