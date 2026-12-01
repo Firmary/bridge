@@ -893,10 +893,13 @@ func (c *Client) wipe(ev logx.Event, f logx.Fields, result error) error {
 	c.mu.Lock()
 	c.code, c.claim = "", nil
 	c.mu.Unlock()
+	// ShowUnpaired comes after the delete: what it starts (the Gemini cleanup) reads the pairing to know whose
+	// profile to keep.
+	err := pairing.Delete(c.cfg.PairingPath)
 	if c.cfg.ShowUnpaired != nil {
 		c.cfg.ShowUnpaired()
 	}
-	if err := pairing.Delete(c.cfg.PairingPath); err != nil {
+	if err != nil {
 		return sessionError("revoke_failed")
 	}
 	if err := devicekey.Delete(c.cfg.KeyPath); err != nil {

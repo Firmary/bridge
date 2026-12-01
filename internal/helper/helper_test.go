@@ -63,6 +63,7 @@ type rig struct {
 	data, keyPath, pairingPath string
 	dump                       string
 	shown, paired              chan string
+	unpaired                   chan *pairing.Record // the pairing on disk when ShowUnpaired ran
 	code                       string
 	hello                      protocol.Hello
 	dev                        fakerelay.Device
@@ -117,11 +118,15 @@ func startRig(t *testing.T, configure func(*helper.Helper)) *rig {
 	if configure != nil {
 		configure(h)
 	}
-	g := &rig{r: r, h: h, log: log, data: data, dump: dump, shown: make(chan string, 4), paired: make(chan string, 4), runDone: make(chan struct{}),
+	g := &rig{r: r, h: h, log: log, data: data, dump: dump, shown: make(chan string, 4), paired: make(chan string, 4), unpaired: make(chan *pairing.Record, 4), runDone: make(chan struct{}),
 		pairingPath: filepath.Join(data, "pairing.json"), keyPath: filepath.Join(data, "device.key")}
 	client, err := relay.New(relay.Config{URL: r.URL, Env: "local", KeyPath: g.keyPath, PairingPath: g.pairingPath,
 		HelperVersion: "0.0.0-test", Log: log, Handler: h, ShowPairingCode: func(c string) { g.shown <- c },
 		ShowPaired: func(user, firm string) { g.paired <- user + " · " + firm },
+		ShowUnpaired: func() {
+			rec, _ := pairing.Load(g.pairingPath)
+			g.unpaired <- rec
+		},
 		AskAccept:  func(context.Context, string, string, string) (bool, bool) { return true, true },
 		Refresh:    refresh, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond})
 	if err != nil {
@@ -253,6 +258,11 @@ func TestHelperAgainstFakeRelay(t *testing.T) {
 	oldKey, _ := os.ReadFile(keyPath)
 	if err := r.SendRaw(protocol.Revoke{Type: protocol.TypeRevoke}); err != nil {
 		t.Fatal(err)
+	}
+	// ShowUnpaired runs once the pairing is gone: the Gemini cleanup it starts reads the pairing to know whose
+	// profile to keep.
+	if rec := recv(t, g.unpaired, "unpaired"); rec != nil {
+		t.Fatal("ShowUnpaired ran while the pairing was still on disk")
 	}
 	code2 := recv(t, shown, "pairing code after revoke")
 	if code2 == code {

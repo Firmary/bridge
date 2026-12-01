@@ -1,7 +1,7 @@
 # bridge
 
 The Firmary **local bridge**: a small program that runs on a person's own computer (or their own always-on server)
-and lets Firmary use **their own** Claude or ChatGPT plan. It keeps one outgoing connection to Firmary's relay and,
+and lets Firmary use **their own** Claude, ChatGPT or Google (Gemini) plan. It keeps one outgoing connection to Firmary's relay and,
 only when that person asks for something in Firmary, runs their provider's app with their sign-in and streams the
 answer back.
 
@@ -20,7 +20,9 @@ what they show is Firmary Bridge.
 
 ## Status
 
-**Beta, unsigned.** Version 0.3.7 is the latest GitHub release: it gets the ChatGPT plan, workspace and email from
+**Beta, unsigned.** Version 0.3.8 is the latest GitHub release: it can run Gemini on the person's own Google plan
+through their own Antigravity app (`agy`), once Firmary's relay names Gemini (see "Gemini on the person's own
+Antigravity" below and SCHEMA-CHANGES.md §11). 0.3.7 got the ChatGPT plan, workspace and email from
 Codex itself (`account/read`) instead of reading Codex's sign-in file. 0.3.6 gave a turn Firmary's own tools when Firmary
 turns them on, so the assistant inside Firmary can look up and change the firm's records with exactly the person's
 access, with every change waiting for approval in Firmary. 0.3.5 named the Linux desktop package `firmary-bridge`, stopped Windows
@@ -69,13 +71,14 @@ also carried copies under those old names while firmary.app moved to the new one
   Claude or ChatGPT sign-in. It works on any 64-bit Linux, systemd or not: Docker, WSL and small VPS images too. If
   the service can't be set up at all, it still pairs and then runs in that window. Later:
   `firmary-link status`, `firmary-link pair --code ABCD-EFGH`, `firmary-link unpair`,
-  `firmary-link sign-in claude|chatgpt --device`, `firmary-link service status`.
+  `firmary-link sign-in claude|chatgpt --device`, `firmary-link sign-in gemini`, `firmary-link service status`.
 
 A `vX.Y.Z` tag (plain semver, 0.2.0 or later) on a commit on `main` builds and publishes the release
 (`.github/workflows/release.yml`, GitHub-hosted runners only); an hourly run from `main` re-signs the latest manifest,
 only once its existing signature verifies, when its content changed or it expires within 23 days. Both fill
-`disabledAdapters` from Firmary's kill switches, the PostHog flags `kill__bridge__helper-claude-code` and
-`kill__bridge__helper-codex` (on for everyone pauses that adapter): a release fails if it can't read them, and a
+`disabledAdapters` from Firmary's kill switches, the PostHog flags `kill__bridge__helper-claude-code`,
+`kill__bridge__helper-codex` and `kill__bridge__helper-antigravity` (on for everyone pauses that adapter; each flag
+must exist in PostHog): a release fails if it can't read them, and a
 re-sign keeps the signed list. They're read with the flags-only PostHog key in the `release` environment's
 `POSTHOG_FLAGS_SECRET_KEY`; without it, a release signs an empty list (as before) and a re-sign keeps the signed one.
 A Link picks up the change at its next update check (every 4 hours). A manifest may offer a download only from the
@@ -128,7 +131,8 @@ other.
   the Link draws with Windows' own controls, zenity or kdialog on Linux; it opens by itself when the Link isn't
   paired), the status (Not paired, Connecting to
   Firmary as <person> · <firm> with the code and Cancel, Paired to <person> · <firm>, Offline), Unpair this
-  computer, Sign in to Claude, Sign in to ChatGPT, Open at login, Check for updates, Quit. At login it starts
+  computer, Sign in to Claude, Sign in to ChatGPT, Sign in to Gemini (only when Firmary names Gemini and agy is
+  installed; it points to Firmary's Connections page), Open at login, Check for updates, Quit. At login it starts
   quietly: the icon appears, it re-checks the pairing, and nothing opens unless the Link needs the person. Without a
   display, or with `--headless`, it is the terminal Link.
 - **Its own pinned Claude Code.** The Link installs its own copy from Anthropic's release bucket and checks it
@@ -145,9 +149,26 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   instruction files or saved sessions, and no MCP server or web search unless the turn's launch profile turns on
   Firmary's own server or web search. The one tool Codex always offers, `apply_patch`, runs in a
   read-only sandbox with approvals off, so every write it tries is refused.
+- **Gemini on the person's own Antigravity.** Google's terms (section 6 of the Antigravity terms) allow a Google
+  plan in a wrapper only through Antigravity's supported interfaces, so this provider is different from the two
+  above: the Link doesn't download or pin anything. It runs the person's own installed, unmodified `agy` (from
+  antigravity.google; `~/.local/bin/agy` or the `PATH`) over its Agent Client Protocol (`agy acp`), with `HOME` set
+  to the paired person's own folder in the Link's data directory, so one person's Google sign-in serves only them
+  (a sign-in left from an earlier pairing is signed out and deleted when someone else pairs). agy does its own
+  sign-in (`agy acp --login`: a Google link, then the code Google's page shows, pasted into Firmary or the terminal),
+  its own tokens, models and quota; the Link only asks it who is signed in, which plan and which models (ACP
+  `initialize` and `session/new`; the answer is kept 10 minutes, and dropped after a sign-in, a sign-out or a turn refused for sign-in or quota) and never opens a
+  file of agy's (a test scans the package for file reads). A turn keeps agy's own agent loop, tools and system
+  prompt: Firmary's instructions go in only through agy's documented system-prompt extension (`systemPrompt.append`,
+  and only when agy offers it, else the turn is refused), Firmary's tools only as an MCP server in `session/new`.
+  Firmary's own tools are allowed when agy asks; anything else agy asks to do on the computer is declined. Each turn
+  works in its own empty folder, deleted afterwards. The Link names itself honestly to agy (`clientInfo`), passes
+  agy no `SSH_*`, `AGY_*`, Google or Gemini settings, and never retries: a quota or suspension is reported as it is.
+  hello reports Gemini only when the relay's `welcome` or `paired` names `antigravity` (SCHEMA-CHANGES.md §11), and
+  the app shows it only then and only when agy is installed.
 - **Turns.** A turn runs only with a ticket signed by Firmary's pinned key that is for this device and its paired
-  user, unexpired, unused and matches the prompt. The ticket's adapter picks the app: `helper-claude-code` or
-  `helper-codex`.
+  user, unexpired, unused and matches the prompt. The ticket's adapter picks the app: `helper-claude-code`,
+  `helper-codex` or `helper-antigravity`.
 - **Firmary's own tools.** When Firmary turns them on for a turn, the Link gives the turn Firmary's own tools,
   scoped to that person and that turn, and to nothing else.
 - **`hello`.** Reports `kind` (`desktop` for the app, `server` for the always-on service or any run without a
@@ -232,6 +253,7 @@ The logger has no free-text field, and tests enforce this.
 | `internal/driver/prompt`     | Firmary's fallback system prompt for both provider apps (`firmary-system-prompt.md`), used when a turn's launch profile has none |
 | `internal/launch`            | Launch profile parse and hard ceiling: the named settings Firmary may set per turn, and the `hello` capabilities |
 | `internal/driver/codex`      | Codex driver: Ensure, Status, SignIn/SignOut, Run, environment scrub |
+| `internal/driver/antigravity` | Gemini on the person's own agy over ACP: find agy, Status, SignIn/SignOut, Run |
 | `internal/helper`            | Turn policy: ticket and account checks, then the driver (package name kept) |
 | `internal/logx`              | The metadata-only local log                                  |
 | `internal/fakerelay`         | Fake relay used by tests and `cmd/fake-relay`                |
@@ -252,7 +274,9 @@ go run ./cmd/firmary-link run --env local --relay-url ws://127.0.0.1:PORT/ --tic
 
 The first `run` downloads the pinned Claude Code (about 290 MB). The real-Claude-Code tests are opt-in: set
 `FIRMARY_HELPER_REAL_CLAUDE` to an install directory. The real-Codex tests (about 120 MB) are opt-in the same way
-with `FIRMARY_HELPER_REAL_CODEX`.
+with `FIRMARY_HELPER_REAL_CODEX`. The real-agy test needs agy installed and a profile directory whose home agy is
+signed in to: `FIRMARY_HELPER_REAL_AGY_PROFILE=DIR go test ./internal/driver/antigravity -run TestRealAgy`
+(`FIRMARY_HELPER_REAL_AGY` picks the executable).
 
 CI (`.github/workflows/ci.yml`) runs gofmt, vet, the race tests, the tests on Windows (the code box opens on the
 runner's desktop), and builds for macOS (with cgo, on a hosted Mac), Windows and Linux on GitHub-hosted runners.
