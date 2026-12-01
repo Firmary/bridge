@@ -680,3 +680,36 @@ func TestCodexTurnThroughLink(t *testing.T) {
 		t.Fatalf("got %+v, want adapter_disabled", evs)
 	}
 }
+
+// geminiStub stands in for the Antigravity driver: signed in, with the models agy offers.
+type geminiStub struct{ statuses atomic.Int32 }
+
+func (*geminiStub) ID() string                               { return "antigravity" }
+func (*geminiStub) Ensure(context.Context, driver.Pin) error { return nil }
+func (g *geminiStub) Status(context.Context, driver.Profile) (driver.ProviderStatus, error) {
+	g.statuses.Add(1)
+	return driver.ProviderStatus{Installed: "1.5.20", SignedIn: true, AccountType: "g1-pro-tier", Models: []string{"gemini-4-neon"}}, nil
+}
+func (*geminiStub) Run(context.Context, driver.Profile, driver.Turn, func(protocol.StreamEvent)) error {
+	return nil
+}
+
+// TestHelloReportsGeminiOnlyWhenTheRelayNamesIt: a relay that doesn't know a provider id refuses the whole hello, so
+// Antigravity is neither checked nor reported until the relay's welcome names it; then hello reports it with its
+// models.
+func TestHelloReportsGeminiOnlyWhenTheRelayNamesIt(t *testing.T) {
+	gem := &geminiStub{}
+	g := startRig(t, func(h *helper.Helper) {
+		h.Providers = append(h.Providers, helper.Provider{Adapter: helper.AdapterAntigravity, Driver: gem})
+	})
+	if p := g.hello.Providers; len(p) != 1 || p[0].ID != claudecode.ID || gem.statuses.Load() != 0 || g.h.Reported("antigravity") {
+		t.Fatalf("hello to a relay that doesn't know Gemini: %+v, %d status checks", p, gem.statuses.Load())
+	}
+	g.r.SetProviders("antigravity")
+	g.r.Drop()
+	hello := recv(t, g.r.Hellos, "hello after reconnect")
+	if p := hello.Providers; len(p) != 2 || p[1].ID != "antigravity" || !p[1].SignedIn || p[1].AccountType != "g1-pro-tier" ||
+		!slices.Equal(p[1].Models, []string{"gemini-4-neon"}) || !g.h.Reported("antigravity") {
+		t.Fatalf("hello to a relay that names Gemini: %+v", p)
+	}
+}

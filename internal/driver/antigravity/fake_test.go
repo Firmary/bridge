@@ -99,7 +99,7 @@ func fakeACP(mode string) int {
 			return 0
 		}
 		fakeLog(map[string]any{"request": m["method"], "params": m["params"]})
-		id, params := m["id"], m["params"]
+		id := m["id"]
 		switch m["method"] {
 		case "initialize":
 			meta := map[string]any{"antigravity": map[string]any{"tier": true, "systemPrompt": map[string]any{"append": mode != "no-append"}}}
