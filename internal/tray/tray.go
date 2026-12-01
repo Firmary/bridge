@@ -225,7 +225,12 @@ func (a *App) runAgent() {
 			})
 			notify.Show("Paired to "+person+" · "+firm, "This computer now runs only requests Firmary signs for "+person+". Not you? Unpair it from the "+brand.Name+" menu.")
 		},
-		ProvidersChanged: func() { go a.refreshProviders() },
+		ProvidersChanged: func() {
+			go func() {
+				a.render() // what is shown changes now; the status checks follow
+				a.refreshProviders()
+			}()
+		},
 		Ready: func(pairing.Record) {
 			a.set(func() { a.phase, a.paired, a.code = "connected", true, "" })
 			a.set(func() { a.names, _ = a.Agent.LoadNames() })
