@@ -20,6 +20,7 @@ import (
 
 	"github.com/Firmary/bridge/internal/devicekey"
 	"github.com/Firmary/bridge/internal/driver"
+	"github.com/Firmary/bridge/internal/driver/antigravity"
 	"github.com/Firmary/bridge/internal/driver/claudecode"
 	"github.com/Firmary/bridge/internal/driver/codex"
 	"github.com/Firmary/bridge/internal/fsperm"
@@ -52,23 +53,31 @@ var Environments = map[string]Environment{
 type ProviderInfo struct {
 	ID      string // protocol provider id
 	Adapter string // router adapter
-	Account string // what the person signs in to: "Claude", "ChatGPT"
-	App     string // the provider's app the Link runs: "Claude Code", "Codex"
+	Account string // what the person signs in to: "Claude", "ChatGPT", "Gemini"
+	App     string // the provider's app the Link runs: "Claude Code", "Codex", "Antigravity"
+	// Own: the app is the person's own install, which the Link finds and never downloads or updates (Antigravity).
+	// Without it installed the provider is simply absent.
+	Own bool
+	// Names are what a person may type for it (sign-in gemini), the first one shown in help.
+	Names []string
 }
 
 // Providers are the provider apps the Link runs, in hello order.
 var Providers = []ProviderInfo{
-	{ID: claudecode.ID, Adapter: helper.AdapterClaudeCode, Account: "Claude", App: "Claude Code"},
-	{ID: codex.ID, Adapter: helper.AdapterCodex, Account: "ChatGPT", App: "Codex"},
+	{ID: claudecode.ID, Adapter: helper.AdapterClaudeCode, Account: "Claude", App: "Claude Code",
+		Names: []string{"claude", "claude-code", "anthropic"}},
+	{ID: codex.ID, Adapter: helper.AdapterCodex, Account: "ChatGPT", App: "Codex", Names: []string{"chatgpt", "codex", "openai"}},
+	{ID: antigravity.ID, Adapter: helper.AdapterAntigravity, Account: "Gemini", App: "Antigravity", Own: true,
+		Names: []string{"gemini", "antigravity", "google", "agy"}},
 }
 
-// ProviderByName finds a provider by what a person types: claude, chatgpt, or the provider id.
+// ProviderByName finds a provider by what a person types (claude, chatgpt, gemini) or its provider id.
 func ProviderByName(name string) (ProviderInfo, bool) {
-	switch strings.ToLower(name) {
-	case "claude", "claude-code", "anthropic":
-		return Providers[0], true
-	case "chatgpt", "codex", "openai":
-		return Providers[1], true
+	name = strings.ToLower(name)
+	for _, p := range Providers {
+		if p.ID == name || slices.Contains(p.Names, name) {
+			return p, true
+		}
 	}
 	return ProviderInfo{}, false
 }
@@ -95,16 +104,21 @@ type Agent struct {
 	Log     *logx.Logger
 	Claude  *claudecode.Driver
 	Codex   *codex.Driver
+	Gemini  *antigravity.Driver
 	Helper  *helper.Helper
 	Updater *update.Updater
 
-	keys      []ed25519.PublicKey
-	refresh   chan struct{}
-	mu        sync.Mutex
-	connects  int
-	client    *relay.Client             // the running connection, once Run started it
-	code      string                    // a pairing code given before Run
-	signingIn map[string]*pendingSignIn // provider sign-ins the relay asked for, running now
+	keys    []ed25519.PublicKey
+	refresh chan struct{}
+	// wroteRefresh is what this process last wrote to the refresh file (RefreshHello), to tell its own writes from
+	// another process's.
+	wroteRefresh string
+	mu           sync.Mutex
+	connects     int
+	client       *relay.Client             // the running connection, once Run started it
+	code         string                    // a pairing code given before Run
+	signingIn    map[string]*pendingSignIn // provider sign-ins the relay asked for, running now
+	cleanup      sync.Mutex                // one SignOutOthers at a time
 }
 
 // decodeKey decodes a base64 public key in standard or URL alphabet, padded or not (a --ticket-key-file from the
@@ -154,13 +168,16 @@ func Open(o Options) (*Agent, error) {
 		log.Close()
 		return nil, err
 	}
+	a.Gemini = antigravity.New(antigravity.WithClientVersion(o.Version))
 	a.Updater = &update.Updater{Dir: a.UpdateDir(), Version: o.Version, Platform: update.ThisPlatform(),
 		ManifestURL: update.ManifestURL, Keys: update.Keys(), Log: log}
+	a.Updater.LoadSaved()
 	tickets := ticket.NewVerifier(keys, nil)
 	tickets.Remember(filepath.Join(a.EnvDir, "used-tickets.json"))
 	a.Helper = &helper.Helper{
-		Providers: []helper.Provider{{Adapter: helper.AdapterClaudeCode, Driver: a.Claude}, {Adapter: helper.AdapterCodex, Driver: a.Codex}},
-		Verifier:  tickets, DataDir: a.EnvDir, Version: o.Version, Ring: o.Ring, Env: o.EnvName, Log: log,
+		Providers: []helper.Provider{{Adapter: helper.AdapterClaudeCode, Driver: a.Claude}, {Adapter: helper.AdapterCodex, Driver: a.Codex},
+			{Adapter: helper.AdapterAntigravity, Driver: gemini{a.Gemini, a}}},
+		Verifier: tickets, DataDir: a.EnvDir, Version: o.Version, Ring: o.Ring, Env: o.EnvName, Log: log,
 		Disabled: a.Updater.Disabled, HelloExtra: a.helloExtra,
 		// A status check that outlasted hello changes only this process's report, so no other process is told.
 		Changed: a.refreshHere,
@@ -175,8 +192,11 @@ func (a *Agent) Close() { a.Log.Close() }
 func (a *Agent) UpdateDir() string { return filepath.Join(a.Root, "update") }
 
 func (a *Agent) driver(id string) driver.SignInDriver {
-	if id == codex.ID {
+	switch id {
+	case codex.ID:
 		return a.Codex
+	case antigravity.ID:
+		return gemini{a.Gemini, a}
 	}
 	return a.Claude
 }
@@ -186,6 +206,11 @@ func (a *Agent) Driver(id string) driver.SignInDriver { return a.driver(id) }
 
 // Pin is the provider version this Link runs: the last one an accepted update manifest set, else the build's own.
 func (a *Agent) Pin(id string) driver.Pin {
+	if id == antigravity.ID {
+		// The person's own agy: no pin. Report its version, which tickets name.
+		v, _ := a.Gemini.Installed()
+		return driver.Pin{Version: v}
+	}
 	if p, ok := a.Updater.Pin(id); ok {
 		return p
 	}
@@ -195,9 +220,24 @@ func (a *Agent) Pin(id string) driver.Pin {
 	return claudecode.BuiltInPin
 }
 
+// Paused reports whether Firmary's kill switch paused provider id: its adapter is in disabledAdapters of the last
+// signed update manifest this Link accepted. A paused provider can't be signed in to, and one the relay doesn't
+// need (Gemini) isn't reported in hello.
+func (a *Agent) Paused(id string) bool {
+	for _, p := range Providers {
+		if p.ID == id {
+			return a.Updater.Disabled(p.Adapter)
+		}
+	}
+	return false
+}
+
 // Present reports whether the pinned copy of a provider is already on disk, so status checks can verify it without
 // downloading anything.
 func (a *Agent) Present(id string) bool {
+	if id == antigravity.ID {
+		return false // nothing of the Link's own to verify
+	}
 	_, err := os.Stat(filepath.Join(a.Root, "providers", id, "versions", a.Pin(id).Version))
 	return err == nil
 }
@@ -295,7 +335,17 @@ func (a *Agent) refreshPath() string { return filepath.Join(a.EnvDir, ".hello-re
 // RefreshHello asks the running Link (this process, or the service, through a file it watches) to send a fresh
 // hello, for example after a sign-in.
 func (a *Agent) RefreshHello() {
-	_ = os.WriteFile(a.refreshPath(), []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	a.mu.Lock()
+	// Another process's write still in the file would be overwritten before the watcher saw it: act on it here.
+	b, _ := os.ReadFile(a.refreshPath())
+	foreign := len(b) > 0 && string(b) != a.wroteRefresh
+	a.wroteRefresh = stamp
+	a.mu.Unlock()
+	if foreign {
+		a.Gemini.ForgetAll()
+	}
+	_ = os.WriteFile(a.refreshPath(), []byte(stamp), 0o600)
 	a.refreshHere()
 }
 
@@ -317,6 +367,21 @@ func (a *Agent) watchRefresh(ctx context.Context, out chan<- struct{}) {
 		return time.Time{}
 	}
 	last := mtime()
+	// changed notes a change of the refresh file. One another process wrote (a sign-in or sign-out in the terminal)
+	// drops the Gemini statuses this process cached, so the next hello asks agy again.
+	changed := func(m time.Time) {
+		if m.Equal(last) {
+			return
+		}
+		last = m
+		b, _ := os.ReadFile(a.refreshPath())
+		a.mu.Lock()
+		own := string(b) == a.wroteRefresh
+		a.mu.Unlock()
+		if !own {
+			a.Gemini.ForgetAll()
+		}
+	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	periodic := time.Now()
@@ -325,12 +390,13 @@ func (a *Agent) watchRefresh(ctx context.Context, out chan<- struct{}) {
 		case <-ctx.Done():
 			return
 		case <-a.refresh:
+			changed(mtime())
 		case <-tick.C:
 			m := mtime()
 			if m.Equal(last) && time.Since(periodic) < 15*time.Minute {
 				continue
 			}
-			last = m
+			changed(m)
 		}
 		periodic = time.Now()
 		select {
@@ -412,17 +478,60 @@ func (a *Agent) Unpair() error {
 	c := a.client
 	a.mu.Unlock()
 	if c != nil {
-		return c.Unpair()
+		return c.Unpair() // the session deletes the pairing as it ends, then ShowUnpaired signs the others out
 	}
 	a.ForgetNames()
 	if err := pairing.Delete(a.PairingPath()); err != nil {
 		return err
 	}
+	a.SignOutOthers(context.Background())
 	if err := devicekey.Delete(a.KeyPath()); err != nil {
 		return err
 	}
 	a.Log.Log(logx.Unpaired, logx.Fields{})
 	return nil
+}
+
+// SignOutOthers signs agy out of every Gemini profile on this computer except the paired person's (all of them when
+// the computer isn't paired), with agy's own logout, then deletes that profile. The pairing is read again before each
+// profile, so a cleanup that started at an unpair never touches the profile of whoever paired since. A person's Google sign-in serves only that person
+// (Antigravity terms, "sharing, pooling, or reselling individual entitlements across multiple users"): after an
+// unpair, or a pairing to someone else, the earlier person's sign-in must not stay where it could answer for anyone.
+// A profile agy can't sign out is kept and tried again next time.
+func (a *Agent) SignOutOthers(ctx context.Context) {
+	a.cleanup.Lock()
+	defer a.cleanup.Unlock()
+	dir := filepath.Join(a.EnvDir, "profiles")
+	users, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	removed := false
+	defer func() {
+		if removed {
+			a.RefreshHello() // the paired person's Gemini, held back while the profile was here, is reported again
+		}
+	}()
+	for _, u := range users {
+		prof := filepath.Join(dir, u.Name(), antigravity.ID)
+		if rec, err := a.Pairing(); err != nil || (rec != nil && rec.UserID == u.Name()) || !u.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(prof); err != nil {
+			continue
+		}
+		p := driver.Profile{UserID: u.Name(), Dir: prof}
+		if err := a.Gemini.SignOut(ctx, p); err != nil {
+			a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired_failed"})
+			continue
+		}
+		if rec, err := a.Pairing(); err != nil || (rec != nil && rec.UserID == u.Name()) {
+			continue // paired again during the logout: their profile stays
+		}
+		_ = os.RemoveAll(prof)
+		removed = true
+		a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired"})
+	}
 }
 
 // pendingSignIn is a provider sign-in the relay asked for: the pairing it signs in for, the latest connection's send,
@@ -464,10 +573,16 @@ func (a *Agent) relaySignIn(ctx context.Context, rec pairing.Record, provider st
 		a.Log.Log(logx.ProviderSignIn, logx.Fields{Reason: "unknown_provider"})
 		return
 	}
+	if a.Paused(p.ID) {
+		a.Log.Log(logx.ProviderSignIn, logx.Fields{Provider: p.ID, Reason: "adapter_disabled"})
+		return
+	}
 	d := a.driver(p.ID)
-	kind := driver.SignInBrowser
+	// The first kind suits a computer with a browser; the last, a server reached from any browser.
+	kinds := d.Kinds()
+	kind := kinds[0]
 	if a.Opts.Kind == protocol.KindServer {
-		kind = d.Kinds()[1]
+		kind = kinds[len(kinds)-1]
 	}
 	pasteCode := slices.Contains(d.Kinds(), driver.SignInPasteCode)
 	a.mu.Lock()
@@ -581,6 +696,7 @@ func (a *Agent) SignInCode(rec pairing.Record, provider, code string, result fun
 // Run keeps the relay connection up and the updater running until ctx ends.
 func (a *Agent) Run(ctx context.Context, h Hooks) error {
 	url := a.Opts.Env.RelayURL
+	a.Helper.ReportedChanged = h.ProvidersChanged
 	refresh := make(chan struct{}, 1)
 	go a.watchRefresh(ctx, refresh)
 	var committed sync.Once
@@ -611,6 +727,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		ShowReady: func(rec pairing.Record) {
 			// A new version proves itself by getting through to Firmary.
 			committed.Do(func() { a.commitUpdate() })
+			go a.SignOutOthers(ctx)
 			if h.Ready != nil {
 				h.Ready(rec)
 			}
@@ -618,6 +735,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		ShowOffline: h.Offline,
 		ShowUnpaired: func() {
 			a.cancelSignIns()
+			go a.SignOutOthers(ctx)
 			a.ForgetNames()
 			if h.Unpaired != nil {
 				h.Unpaired()
@@ -638,7 +756,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		a.mu.Unlock()
 	}()
 	if a.Opts.Updates && update.IsRelease(a.Opts.Version) {
-		a.startUpdater(ctx)
+		a.startUpdater(ctx, h.ProvidersChanged)
 		// Offline for a long time still keeps a new version that runs.
 		go func() {
 			select {
@@ -671,8 +789,12 @@ func (a *Agent) devicePublicKey() []byte {
 	return k.Public()
 }
 
-func (a *Agent) startUpdater(ctx context.Context) {
+func (a *Agent) startUpdater(ctx context.Context, providersChanged func()) {
 	a.configureUpdater()
+	if providersChanged != nil {
+		// A kill switch turned on or off: the relay and the person's menu both hear it now.
+		a.Updater.Changed = func() { a.RefreshHello(); providersChanged() }
+	}
 	go a.Updater.Run(ctx, 30*time.Second)
 }
 
@@ -688,6 +810,9 @@ func (a *Agent) configureUpdater() {
 	u.Restart = func(path string) error { return Restart(path) }
 	u.Changed = a.RefreshHello
 	for _, p := range Providers {
+		if p.Own {
+			continue // the person's own app updates itself
+		}
 		id := p.ID
 		u.Providers = append(u.Providers, update.Provider{
 			ID:      id,

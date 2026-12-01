@@ -13,7 +13,7 @@ holds only the OpenQodex steps agents follow before a push.
 - Firmary's own tools are scoped to that person and that turn and nothing else; their MCP config file is private and
   the turn deletes it.
 
-### The provider apps run locked down (Its own pinned Claude Code / Codex)
+### Claude Code and Codex run locked down (Its own pinned Claude Code / Codex)
 - Claude Code and Codex are the Link's own pinned copies, checked against the checksums in `internal/driver/*/pin.go`
   (and Anthropic's signed manifest for Claude Code). A download that skips a check is a finding.
 - Each runs in the Link's own profile (`CODEX_HOME`, separate Claude profile) with the updater off, a cleaned
@@ -24,6 +24,35 @@ holds only the OpenQodex steps agents follow before a push.
   with approvals off. Claude Code: no tools but those the launch profile turns on. Anything a launch profile sets
   stays under the hard ceiling in `internal/launch`.
 - The Link never opens Codex's `auth.json`; account details come from `claude auth status` and Codex's `account/read`.
+
+### Gemini runs on the person's own, unmodified agy (What works › Gemini on the person's own Antigravity)
+Google allows a Google plan in a wrapper only within section 6 of the Antigravity terms; a breach can get the person's
+Google account suspended. The checklist is `reviews/antigravity-tos-2026-12-01/CHECKLIST.md` (T1–T12, G1–G9) in
+Daniel's reviews folder. In `internal/driver/antigravity`:
+- agy is the person's own install, never downloaded, pinned, patched or wrapped in another launcher. The Link talks to
+  it only through `agy acp` (ACP over stdio) and `agy --version`.
+- The Link never opens, reads, copies, forwards or logs agy's sign-in, and never calls Google itself. Who is signed in,
+  the plan and the models come from ACP `initialize` and `session/new`; sign-in is `agy acp --login`, sign-out ACP
+  `logout`. `TestOpensNoFile` fails on any file read in the package; a way around it is a finding.
+- agy keeps its own agent loop, tools, built-in customizations and system prompt. Firmary's instructions go in only as
+  `_meta.antigravity.systemPrompt.append`, and only when agy's `initialize` offers it (otherwise the turn is refused
+  with `prompt_extension_unsupported`). Firmary's tools go in only as the MCP server in `session/new`. A custom agent
+  that replaces agy's prompt, `excludeDefaultComponents`, `--include-default-customizations=false` or turning off
+  agy's telemetry or updates is a finding (the last two need Daniel's decision, checklist G7 and G9).
+- A turn runs only in agy's `default` session mode (`session/set_mode` when it starts elsewhere; refused as
+  `permission_mode_unavailable` when agy doesn't offer it): in Auto, agy acts without asking and the permission answers
+  below never see it.
+- Permission requests: only `mcp_firmary_*` tools are allowed, and only when the turn turned Firmary's tools on; every
+  other request is declined once.
+- One person's sign-in serves only them: `HOME` (and on Windows `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`) is the
+  paired person's own profile folder, and `SignOutOthers` signs out and deletes every other person's profile after an
+  unpair or a new pairing. No `SSH_*`, `AGY_*` (such as `AGY_ACP_FORCE_FILE_STORAGE`), `GOOGLE_*` or `GEMINI_*`
+  variable reaches agy.
+- Honest client name in `clientInfo`, never another app's. Nothing is retried: a quota (`usage_limit`) or a suspension
+  (`account_suspended`) is reported to Firmary as it is, and the status check is cached (`StatusTTL`).
+- hello reports Gemini only when the relay names `antigravity` in `welcome` or `paired` (SCHEMA-CHANGES.md §11), and
+  not while its kill switch (`helper-antigravity` in the signed manifest's `disabledAdapters`) is on; then sign-in and
+  turns are refused too.
 
 ### Secrets, keys and the network (What works)
 - No Firmary secret is stored on disk. The device key is Ed25519 in a `0600` file; `internal/fsperm` checks ownership.

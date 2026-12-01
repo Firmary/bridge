@@ -156,15 +156,23 @@ type Paired struct {
 	FirmID   string `json:"firmId"`
 	UserName string `json:"userName"`
 	FirmName string `json:"firmName"`
+	// Providers is as in Welcome.
+	Providers []string `json:"providers,omitempty"`
 }
 
-// Welcome: the relay recognised an already-paired key.
+// Welcome: the relay recognised an already-paired key. Providers are the provider ids the relay accepts in hello,
+// signin and tickets beyond the ones every relay knows (BaseProviders); a relay from before it sends none.
 type Welcome struct {
-	Type     string `json:"type"`
-	DeviceID string `json:"deviceId"`
-	UserID   string `json:"userId"`
-	FirmID   string `json:"firmId"`
+	Type      string   `json:"type"`
+	DeviceID  string   `json:"deviceId"`
+	UserID    string   `json:"userId"`
+	FirmID    string   `json:"firmId"`
+	Providers []string `json:"providers,omitempty"`
 }
+
+// BaseProviders are the provider ids every relay accepts. Any other provider is reported in hello only when the
+// relay's welcome or paired names it: a relay that doesn't know a provider id refuses the whole hello.
+var BaseProviders = []string{"claude-code", "codex"}
 
 // ProviderInfo is one provider's state in Hello.
 type ProviderInfo struct {
@@ -180,6 +188,9 @@ type ProviderInfo struct {
 	// Managed: machine-wide managed settings for the provider were found, so IT policy (hooks, env, gateways)
 	// applies to turns. False means none were found by the Link's checks.
 	Managed bool `json:"managed"`
+	// Models are the model ids the provider app offers the signed-in account, for a provider whose models depend on
+	// the person's plan (Antigravity), so Firmary names one it has. Omitted for the others.
+	Models []string `json:"models,omitempty"`
 }
 
 // Hello is sent after authentication on every connection.

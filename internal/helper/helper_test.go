@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -62,6 +63,7 @@ type rig struct {
 	data, keyPath, pairingPath string
 	dump                       string
 	shown, paired              chan string
+	unpaired                   chan *pairing.Record // the pairing on disk when ShowUnpaired ran
 	code                       string
 	hello                      protocol.Hello
 	dev                        fakerelay.Device
@@ -116,13 +118,17 @@ func startRig(t *testing.T, configure func(*helper.Helper)) *rig {
 	if configure != nil {
 		configure(h)
 	}
-	g := &rig{r: r, h: h, log: log, data: data, dump: dump, shown: make(chan string, 4), paired: make(chan string, 4), runDone: make(chan struct{}),
+	g := &rig{r: r, h: h, log: log, data: data, dump: dump, shown: make(chan string, 4), paired: make(chan string, 4), unpaired: make(chan *pairing.Record, 4), runDone: make(chan struct{}),
 		pairingPath: filepath.Join(data, "pairing.json"), keyPath: filepath.Join(data, "device.key")}
 	client, err := relay.New(relay.Config{URL: r.URL, Env: "local", KeyPath: g.keyPath, PairingPath: g.pairingPath,
 		HelperVersion: "0.0.0-test", Log: log, Handler: h, ShowPairingCode: func(c string) { g.shown <- c },
 		ShowPaired: func(user, firm string) { g.paired <- user + " · " + firm },
-		AskAccept:  func(context.Context, string, string, string) (bool, bool) { return true, true },
-		Refresh:    refresh, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond})
+		ShowUnpaired: func() {
+			rec, _ := pairing.Load(g.pairingPath)
+			g.unpaired <- rec
+		},
+		AskAccept: func(context.Context, string, string, string) (bool, bool) { return true, true },
+		Refresh:   refresh, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +258,11 @@ func TestHelperAgainstFakeRelay(t *testing.T) {
 	oldKey, _ := os.ReadFile(keyPath)
 	if err := r.SendRaw(protocol.Revoke{Type: protocol.TypeRevoke}); err != nil {
 		t.Fatal(err)
+	}
+	// ShowUnpaired runs once the pairing is gone: the Gemini cleanup it starts reads the pairing to know whose
+	// profile to keep.
+	if rec := recv(t, g.unpaired, "unpaired"); rec != nil {
+		t.Fatal("ShowUnpaired ran while the pairing was still on disk")
 	}
 	code2 := recv(t, shown, "pairing code after revoke")
 	if code2 == code {
@@ -516,7 +527,7 @@ func TestHelloDoesNotWaitForSlowProvider(t *testing.T) {
 		sd.Driver = h.Providers[0].Driver
 		h.Providers[0].Driver = sd
 	})
-	if p := g.hello.Providers; len(p) != 1 || p[0] != (protocol.ProviderInfo{ID: claudecode.ID}) {
+	if p := g.hello.Providers; len(p) != 1 || !reflect.DeepEqual(p[0], protocol.ProviderInfo{ID: claudecode.ID}) {
 		t.Fatalf("hello while the check runs: %+v", p)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -678,4 +689,57 @@ func TestCodexTurnThroughLink(t *testing.T) {
 	if evs := terminal(t, g.r, c.TicketID); len(evs) != 1 || evs[0].Pattern != "adapter_disabled" {
 		t.Fatalf("got %+v, want adapter_disabled", evs)
 	}
+}
+
+// geminiStub stands in for the Antigravity driver: signed in, with the models agy offers.
+type geminiStub struct{ statuses atomic.Int32 }
+
+func (*geminiStub) ID() string                               { return "antigravity" }
+func (*geminiStub) Ensure(context.Context, driver.Pin) error { return nil }
+func (g *geminiStub) Status(context.Context, driver.Profile) (driver.ProviderStatus, error) {
+	g.statuses.Add(1)
+	return driver.ProviderStatus{Installed: "1.5.20", SignedIn: true, AccountType: "g1-pro-tier", Models: []string{"gemini-4-neon"}}, nil
+}
+func (*geminiStub) Run(context.Context, driver.Profile, driver.Turn, func(protocol.StreamEvent)) error {
+	return nil
+}
+
+// TestHelloReportsGeminiOnlyWhenTheRelayNamesIt: a relay that doesn't know a provider id refuses the whole hello, so
+// Antigravity is neither checked nor reported until the relay's welcome names it; then hello reports it with its
+// models.
+func TestHelloReportsGeminiOnlyWhenTheRelayNamesIt(t *testing.T) {
+	gem := &geminiStub{}
+	var paused atomic.Bool
+	menu := make(chan struct{}, 16)
+	g := startRig(t, func(h *helper.Helper) {
+		h.Providers = append(h.Providers, helper.Provider{Adapter: helper.AdapterAntigravity, Driver: gem})
+		h.Disabled = func(adapter string) bool { return adapter == helper.AdapterAntigravity && paused.Load() }
+		h.ReportedChanged = func() { menu <- struct{}{} }
+	})
+	if p := g.hello.Providers; len(p) != 1 || p[0].ID != claudecode.ID || gem.statuses.Load() != 0 || g.h.Reported("antigravity") {
+		t.Fatalf("hello to a relay that doesn't know Gemini: %+v, %d status checks", p, gem.statuses.Load())
+	}
+	g.r.SetProviders("antigravity")
+	g.r.Drop()
+	hello := recv(t, g.r.Hellos, "hello after reconnect")
+	if p := hello.Providers; len(p) != 2 || p[1].ID != "antigravity" || !p[1].SignedIn || p[1].AccountType != "g1-pro-tier" ||
+		!slices.Equal(p[1].Models, []string{"gemini-4-neon"}) || !g.h.Reported("antigravity") {
+		t.Fatalf("hello to a relay that names Gemini: %+v", p)
+	}
+	// Firmary's kill switch for helper-antigravity takes Gemini out of hello, so it leaves Firmary's screens.
+	paused.Store(true)
+	g.r.Drop()
+	if p := recv(t, g.r.Hellos, "hello with Gemini paused").Providers; len(p) != 1 || p[0].ID != claudecode.ID || g.h.Reported("antigravity") {
+		t.Fatalf("hello with Gemini paused: %+v", p)
+	}
+	// Lifting the switch brings Gemini back, and the menu hears that the reported set changed.
+	for len(menu) > 0 {
+		<-menu
+	}
+	paused.Store(false)
+	g.r.Drop()
+	if p := recv(t, g.r.Hellos, "hello with Gemini back").Providers; len(p) != 2 || !g.h.Reported("antigravity") {
+		t.Fatalf("hello with Gemini back: %+v", p)
+	}
+	recv(t, menu, "menu told the reported providers changed")
 }

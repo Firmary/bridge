@@ -45,9 +45,10 @@ const usageText = `usage: firmary-link [command] [flags]
                       pair this computer with the code Firmary shows (asks for it on a terminal)
   unpair              remove this computer's pairing
   status              show pairing, sign-ins, service and version
-  sign-in claude|chatgpt [--device]
-                      sign in to your Claude or ChatGPT plan (--device: a link for any browser)
-  sign-out claude|chatgpt
+  sign-in claude|chatgpt|gemini [--device]
+                      sign in to your Claude, ChatGPT or Gemini plan (--device: a link for any browser;
+                      Gemini runs on your own Antigravity app, agy, and always signs in with a link and code)
+  sign-out claude|chatgpt|gemini
   service install|uninstall|status
                       start with this computer and keep running (systemd, launchd, logon task)
   open-at-login on|off
@@ -364,7 +365,7 @@ func runTerminal(args []string, pairOnly bool) error {
 		for _, p := range agent.Providers {
 			if err := a.Ensure(ctx, p.ID); err != nil {
 				(&console.Printer{W: os.Stderr}).ProviderFailed(p.App, err)
-			} else {
+			} else if !p.Own || (a.Pin(p.ID).Version != "" && !a.Paused(p.ID)) {
 				out.ProviderReady(p.App)
 			}
 		}
@@ -471,11 +472,11 @@ func unpair(args []string) error {
 
 func providerArg(args []string) (agent.ProviderInfo, error) {
 	if len(args) != 1 {
-		return agent.ProviderInfo{}, errors.New("say which: claude or chatgpt")
+		return agent.ProviderInfo{}, errors.New("say which: claude, chatgpt or gemini")
 	}
 	p, ok := agent.ProviderByName(args[0])
 	if !ok {
-		return p, fmt.Errorf("unknown provider %q: claude or chatgpt", args[0])
+		return p, fmt.Errorf("unknown provider %q: claude, chatgpt or gemini", args[0])
 	}
 	return p, nil
 }
@@ -504,16 +505,23 @@ func signIn(args []string) error {
 	ctx, stop := signalContext()
 	defer stop()
 	out := &console.Printer{W: os.Stdout, Terminal: true}
-	if !a.Present(p.ID) {
+	if a.Paused(p.ID) {
+		return errors.New(console.Paused(p.Account))
+	}
+	if !p.Own && !a.Present(p.ID) {
 		fmt.Printf("Setting up %s (a one-time download)…\n", p.App)
 	}
 	if err := a.Ensure(ctx, p.ID); err != nil {
 		return fmt.Errorf("%s couldn't be set up: %w", p.App, err)
 	}
+	if p.Own && a.Pin(p.ID).Version == "" {
+		return errors.New(console.OwnAppMissing(p.Account, p.App))
+	}
 	d := a.Driver(p.ID)
-	kind := driver.SignInBrowser
+	kinds := d.Kinds()
+	kind := kinds[0]
 	if device || !hasDisplay() {
-		kind = d.Kinds()[1]
+		kind = kinds[len(kinds)-1]
 	}
 	in := bufio.NewReader(os.Stdin)
 	asked := 0
@@ -611,6 +619,12 @@ func status(args []string) error {
 	}
 	for _, p := range agent.Providers {
 		a.EnsureLocal(ctx, p.ID)
+		if p.Own {
+			_ = a.Ensure(ctx, p.ID)
+			if a.Pin(p.ID).Version == "" || a.Paused(p.ID) {
+				continue // not installed (Gemini is something a person adds), or paused by Firmary
+			}
+		}
 		st, err := a.Status(ctx, p.ID)
 		line := "not signed in"
 		switch {
@@ -624,7 +638,10 @@ func status(args []string) error {
 				line += " · " + console.PlanName(st.AccountType) + " plan"
 			}
 		}
-		if err == nil && !st.SignedIn && rec != nil {
+		switch {
+		case a.Paused(p.ID):
+			line += " (paused by Firmary)"
+		case err == nil && !st.SignedIn && rec != nil:
 			line += " (run: firmary-link sign-in " + strings.ToLower(p.Account) + ")"
 		}
 		pin := a.Pin(p.ID).Version

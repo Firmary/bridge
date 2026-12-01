@@ -1,4 +1,4 @@
-// Package driver defines what the Link needs from a provider app (Claude Code, Codex).
+// Package driver defines what the Link needs from a provider app (Claude Code, Codex, Antigravity).
 package driver
 
 import (
@@ -41,6 +41,9 @@ type ProviderStatus struct {
 	// own Connections page in Firmary. Never logged; "" when unknown.
 	AccountEmail string
 	Managed      bool // a machine-wide managed settings source for the provider was found (IT policy applies)
+	// Models are the model ids the provider app offers this account, for a provider whose models depend on the
+	// person's plan (Antigravity); nil when the provider doesn't list them.
+	Models []string
 }
 
 // CleanEmail returns a provider-reported email if it looks like one hello may carry (3 to 320 characters, one @, no

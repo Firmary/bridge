@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -307,7 +308,7 @@ func TestStatusAsksCodexForAccount(t *testing.T) {
 	want := driver.ProviderStatus{Installed: testVersion, SignedIn: true, AccountType: "business", OrgID: testkit.CodexAccountID,
 		AccountEmail: testkit.EmailCanary}
 	for range 2 {
-		if st, err := d.Status(ctx, prof); err != nil || st != want {
+		if st, err := d.Status(ctx, prof); err != nil || !reflect.DeepEqual(st, want) {
 			t.Fatalf("status %+v %v", st, err)
 		}
 	}
@@ -327,7 +328,7 @@ func TestStatusAsksCodexForAccount(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(prof.Dir, "home", "auth.json"), later, later); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := d.Status(ctx, prof); err != nil || st != want {
+	if st, err := d.Status(ctx, prof); err != nil || !reflect.DeepEqual(st, want) {
 		t.Fatalf("status %+v %v", st, err)
 	}
 	if n := strings.Count(log(), "start app-server"); n != 2 {

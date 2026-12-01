@@ -1,7 +1,14 @@
-**Beta and unsigned.** Firmary Bridge connects your own Claude or ChatGPT plan to Firmary. This build isn't signed by
+**Beta and unsigned.** Firmary Bridge connects your own Claude, ChatGPT or Google plan to Firmary. This build isn't signed by
 Apple or Microsoft yet, so your computer warns the first time you open it. A signed build is coming.
 
-**New in 0.3.7:** Firmary Bridge now asks Codex which ChatGPT account is signed in (your plan, workspace and email)
+**New in 0.3.8:** Firmary Bridge can run Gemini on your own Google plan, through Google's Antigravity app (`agy`)
+installed on your computer. Install it from antigravity.google; the Bridge doesn't download it or change it.
+Antigravity signs you in itself and keeps your sign-in; the Bridge only asks it whether you're signed in, your plan and which models you
+have. Firmary's instructions and tools are added the ways Antigravity supports, and anything else Antigravity asks to
+do on your computer during a chat is declined. Gemini shows up in Firmary's Settings › Connections once Firmary turns
+it on there.
+
+**0.3.7:** Firmary Bridge now asks Codex which ChatGPT account is signed in (your plan, workspace and email)
 instead of opening Codex's sign-in file to find out. Your sign-in stays with Codex and the Bridge never sees it,
 the same way Claude Code already tells the Bridge who is signed in. Nothing changes for you: you stay signed in.
 

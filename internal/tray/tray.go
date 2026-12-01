@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/Firmary/bridge/internal/driver"
 	"github.com/Firmary/bridge/internal/notify"
 	"github.com/Firmary/bridge/internal/pairing"
+	"github.com/Firmary/bridge/internal/protocol"
 	"github.com/Firmary/bridge/internal/service"
 	"github.com/Firmary/bridge/internal/update"
 )
@@ -155,6 +157,10 @@ func (a *App) runAgent() {
 	// rather than after two downloads. A request that comes before its app is ready fails as not installed.
 	go func() {
 		for _, p := range agent.Providers {
+			if p.Own {
+				_ = ag.Ensure(a.ctx, p.ID) // the person's own app: found or not, nothing to set up
+				continue
+			}
 			a.setBusy(p.ID, "Setting up "+p.App+"…")
 			err := ag.Ensure(a.ctx, p.ID)
 			a.setBusy(p.ID, "")
@@ -219,7 +225,12 @@ func (a *App) runAgent() {
 			})
 			notify.Show("Paired to "+person+" · "+firm, "This computer now runs only requests Firmary signs for "+person+". Not you? Unpair it from the "+brand.Name+" menu.")
 		},
-		ProvidersChanged: func() { go a.refreshProviders() },
+		ProvidersChanged: func() {
+			go func() {
+				a.render() // what is shown changes now; the status checks follow
+				a.refreshProviders()
+			}()
+		},
 		Ready: func(pairing.Record) {
 			a.set(func() { a.phase, a.paired, a.code = "connected", true, "" })
 			a.set(func() { a.names, _ = a.Agent.LoadNames() })
@@ -314,6 +325,9 @@ func (a *App) setBusy(id, busy string) {
 
 func (a *App) refreshProviders() {
 	for _, p := range agent.Providers {
+		if a.hidden(p) {
+			continue
+		}
 		st, err := a.Agent.Status(a.ctx, p.ID)
 		if err != nil {
 			continue
@@ -394,6 +408,14 @@ func (a *App) render() {
 	for _, p := range agent.Providers {
 		st, act := m.provStatus[p.ID], m.provAction[p.ID]
 		cur := a.providers[p.ID]
+		if a.hidden(p) || (p.Own && a.Agent.Pin(p.ID).Version == "") {
+			// Firmary doesn't offer it yet or paused it, or the person's own app isn't installed: nothing to show.
+			st.Hide()
+			act.Hide()
+			continue
+		}
+		st.Show()
+		act.Show()
 		switch {
 		case cur.busy != "":
 			st.SetTitle(p.Account + ": " + cur.busy)
@@ -425,7 +447,18 @@ func (a *App) clicks() {
 	for id, it := range m.provAction {
 		actions[id] = it.ClickedCh
 	}
-	claude, chatgpt := agent.Providers[0].ID, agent.Providers[1].ID
+	for id, ch := range actions {
+		go func() {
+			for {
+				select {
+				case <-a.ctx.Done():
+					return
+				case <-ch:
+					go a.toggleSignIn(id)
+				}
+			}
+		}()
+	}
 	for {
 		select {
 		case <-a.ctx.Done():
@@ -441,10 +474,6 @@ func (a *App) clicks() {
 			a.answer(true)
 		case <-m.decline.ClickedCh:
 			a.answer(false)
-		case <-actions[claude]:
-			go a.toggleSignIn(claude)
-		case <-actions[chatgpt]:
-			go a.toggleSignIn(chatgpt)
 		case <-m.login.ClickedCh:
 			on := !m.login.Checked()
 			if err := service.SetOpenAtLogin(a.Login, on); err == nil {
@@ -488,6 +517,11 @@ func (a *App) unpair() {
 	notify.Show("Unpaired", "This computer no longer works for Firmary. To pair it again, enter a new code from Firmary in the "+brand.Name+" menu.")
 }
 
+// hidden reports a provider beyond the base ones that Firmary doesn't offer (the relay didn't name it) or paused.
+func (a *App) hidden(p agent.ProviderInfo) bool {
+	return !slices.Contains(protocol.BaseProviders, p.ID) && (!a.Agent.Helper.Reported(p.ID) || a.Agent.Paused(p.ID))
+}
+
 func (a *App) toggleSignIn(id string) {
 	info, _ := agent.ProviderByName(id)
 	a.mu.Lock()
@@ -511,6 +545,15 @@ func (a *App) toggleSignIn(id string) {
 		}
 		a.Agent.RefreshHello()
 		a.refreshProviders()
+		return
+	}
+	if a.Agent.Paused(id) { // signing out stays possible; signing in waits for Firmary
+		notify.Show(brand.Name, console.Paused(info.Account))
+		return
+	}
+	if !slices.Contains(d.Kinds(), driver.SignInBrowser) {
+		// Gemini's sign-in ends on a code from Google's page, which Firmary asks for.
+		notify.Show(brand.Name, "Sign in to "+info.Account+" from Firmary: Settings › Connections.")
 		return
 	}
 	a.setBusy(id, "Setting up "+info.App+"…")

@@ -70,6 +70,21 @@ type Relay struct {
 	wmu      sync.Mutex
 	current  *Device
 	Connects int
+	// providers are what welcome and paired name beyond protocol.BaseProviders (SetProviders).
+	providers []string
+}
+
+// SetProviders sets the providers the next welcome or paired names, as a relay that accepts them does.
+func (r *Relay) SetProviders(ids ...string) {
+	r.mu.Lock()
+	r.providers = ids
+	r.mu.Unlock()
+}
+
+func (r *Relay) namedProviders() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.providers
 }
 
 // pend is a connection waiting for its code to be confirmed, and the names the binding is offered in.
@@ -274,7 +289,8 @@ func (r *Relay) serve(w http.ResponseWriter, req *http.Request) {
 		r.mu.Unlock()
 	}
 	if dev.Accepted {
-		if c.WriteJSON(protocol.Welcome{Type: protocol.TypeWelcome, DeviceID: dev.DeviceID, UserID: dev.UserID, FirmID: dev.FirmID}) != nil {
+		if c.WriteJSON(protocol.Welcome{Type: protocol.TypeWelcome, DeviceID: dev.DeviceID, UserID: dev.UserID, FirmID: dev.FirmID,
+			Providers: r.namedProviders()}) != nil {
 			return
 		}
 	} else {
@@ -302,7 +318,7 @@ func (r *Relay) serve(w http.ResponseWriter, req *http.Request) {
 			r.devices[auth.PublicKey] = dev
 			r.mu.Unlock()
 			if c.WriteJSON(protocol.Paired{Type: protocol.TypePaired, DeviceID: dev.DeviceID, UserID: dev.UserID, FirmID: dev.FirmID,
-				UserName: dev.UserName, FirmName: dev.FirmName}) != nil {
+				UserName: dev.UserName, FirmName: dev.FirmName, Providers: r.namedProviders()}) != nil {
 				return
 			}
 		case protocol.TypePairingDecline:

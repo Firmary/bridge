@@ -88,13 +88,19 @@ func (u *Updater) Pin(provider string) (driver.Pin, bool) {
 	return p, ok && p.Version != ""
 }
 
-// Run checks shortly after start and then every few hours, until ctx ends.
-func (u *Updater) Run(ctx context.Context, first time.Duration) {
+// LoadSaved takes the paused adapters from the last accepted manifest, so Disabled answers from the start, before
+// the first check.
+func (u *Updater) LoadSaved() {
 	if st, err := LoadState(u.Dir); err == nil {
 		u.mu.Lock()
 		u.disabled = st.DisabledAdapters
 		u.mu.Unlock()
 	}
+}
+
+// Run checks shortly after start and then every few hours, until ctx ends.
+func (u *Updater) Run(ctx context.Context, first time.Duration) {
+	u.LoadSaved()
 	wait := first
 	for {
 		select {
