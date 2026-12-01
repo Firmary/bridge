@@ -21,7 +21,7 @@ import (
 var flagsURL = "https://us.i.posthog.com/api/feature_flag/local_evaluation"
 
 // killSwitchAdapters are the adapters that have a kill switch, in manifest order.
-var killSwitchAdapters = []string{helper.AdapterClaudeCode, helper.AdapterCodex}
+var killSwitchAdapters = []string{helper.AdapterClaudeCode, helper.AdapterCodex, helper.AdapterAntigravity}
 
 func killSwitchFlag(adapter string) string { return "kill__bridge__" + adapter }
 

@@ -27,11 +27,13 @@ import (
 	"github.com/Firmary/bridge/internal/protocol"
 )
 
-// TurnHandler runs turns. HandleTurn is called on its own goroutine and must emit a terminal event.
+// TurnHandler runs turns. HandleTurn is called on its own goroutine and must emit a terminal event. Hello is given
+// the provider ids this relay accepts beyond protocol.BaseProviders (its welcome's or paired's providers), and must
+// report no other provider.
 type TurnHandler interface {
 	HandleTurn(ctx context.Context, rec pairing.Record, t protocol.Turn, emit func(protocol.StreamEvent))
 	Cancel(turnID string)
-	Hello(ctx context.Context, rec pairing.Record) protocol.Hello
+	Hello(ctx context.Context, rec pairing.Record, relayProviders []string) protocol.Hello
 }
 
 // Config configures a Client.
@@ -141,6 +143,8 @@ type Client struct {
 	authing       bool
 	stop          error
 	wake          chan struct{}
+	// relayProviders are the providers the relay named in this connection's welcome or paired.
+	relayProviders []string
 }
 
 // claim is a pairing_claimed's names, exactly as the relay sent them.
@@ -448,8 +452,11 @@ func (c *Client) session(ctx context.Context, attempt int) (err error) {
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	providers := c.relayProviders
+	c.mu.Unlock()
 	c.cfg.Log.Log(logx.HelloSent, logx.Fields{DeviceID: rec.DeviceID, Version: c.cfg.HelperVersion})
-	hello := c.cfg.Handler.Hello(sctx, rec)
+	hello := c.cfg.Handler.Hello(sctx, rec, providers)
 	hello.Type = protocol.TypeHello
 	if err := cn.send(hello); err != nil {
 		return err
@@ -458,7 +465,7 @@ func (c *Client) session(ctx context.Context, attempt int) (err error) {
 		c.cfg.ShowReady(rec)
 	}
 	if c.cfg.Refresh != nil {
-		go c.refresh(sctx, cn, rec)
+		go c.refresh(sctx, cn, rec, providers)
 	}
 
 	var turns sync.WaitGroup
@@ -530,7 +537,7 @@ type idler interface{ Idle() bool }
 
 // refresh sends a fresh hello whenever Refresh fires, waiting for any running turn to end first: a provider status
 // check must not run under a turn.
-func (c *Client) refresh(ctx context.Context, cn *conn, rec pairing.Record) {
+func (c *Client) refresh(ctx context.Context, cn *conn, rec pairing.Record, providers []string) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -546,7 +553,7 @@ func (c *Client) refresh(ctx context.Context, cn *conn, rec pairing.Record) {
 				}
 			}
 		}
-		hello := c.cfg.Handler.Hello(ctx, rec)
+		hello := c.cfg.Handler.Hello(ctx, rec, providers)
 		hello.Type = protocol.TypeHello
 		if ctx.Err() != nil || cn.send(hello) != nil {
 			return
@@ -555,9 +562,23 @@ func (c *Client) refresh(ctx context.Context, cn *conn, rec pairing.Record) {
 	}
 }
 
+// setRelayProviders keeps the providers the relay named, each a machine name.
+func (c *Client) setRelayProviders(ids []string) {
+	var ok []string
+	for _, id := range ids {
+		if protocol.MachineNameRe.MatchString(id) {
+			ok = append(ok, id)
+		}
+	}
+	c.mu.Lock()
+	c.relayProviders = ok
+	c.mu.Unlock()
+}
+
 // authenticate answers the challenge and returns this device's pairing, pairing first if the relay asks.
 func (c *Client) authenticate(ctx context.Context, cn *conn) (pairing.Record, error) {
 	var none pairing.Record
+	c.setRelayProviders(nil)
 	b, typ, err := cn.read()
 	if err != nil {
 		return none, err
@@ -636,6 +657,7 @@ func (c *Client) authenticate(ctx context.Context, cn *conn) (pairing.Record, er
 				return none, c.wipe(logx.PairingPending, logx.Fields{Reason: "pairing_mismatch"}, errReset)
 			}
 			c.cfg.Log.Log(logx.RelayAuthed, logx.Fields{DeviceID: rec.DeviceID})
+			c.setRelayProviders(m.Providers)
 			return rec, nil
 		case protocol.TypePairingPending:
 			if codeShown || offered != nil {
@@ -780,6 +802,7 @@ func (c *Client) authenticate(ctx context.Context, cn *conn) (pairing.Record, er
 			if c.cfg.ShowPaired != nil {
 				c.cfg.ShowPaired(userName, firmName)
 			}
+			c.setRelayProviders(m.Providers)
 			return rec, nil
 		case protocol.TypeError:
 			err := relayError(b)

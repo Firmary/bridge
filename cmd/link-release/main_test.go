@@ -123,6 +123,7 @@ func TestRefreshCarriesTheKillSwitches(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"flags": []any{
 			map[string]any{"key": "kill__bridge__helper-claude-code", "active": true, "filters": rollout(codeOn)},
 			map[string]any{"key": "kill__bridge__helper-codex", "active": true, "filters": rollout(false)},
+			map[string]any{"key": "kill__bridge__helper-antigravity", "active": true, "filters": rollout(codeOn)},
 		}})
 	}))
 	t.Cleanup(srv.Close)
@@ -146,14 +147,14 @@ func TestRefreshCarriesTheKillSwitches(t *testing.T) {
 
 	codeOn = true
 	paused, m := resign(release(t, key, update.DownloadURL("0.3.4", "firmary-link-linux-x64")))
-	if !slices.Equal(m.DisabledAdapters, []string{"helper-claude-code"}) {
+	if !slices.Equal(m.DisabledAdapters, []string{"helper-claude-code", "helper-antigravity"}) {
 		t.Fatalf("switch on: disabledAdapters %v", m.DisabledAdapters)
 	}
 	if out, _ := resign(paused, "--due-days", "7"); out != "" {
 		t.Fatal("re-signed a manifest that hadn't changed")
 	}
 	down = true
-	if _, m := resign(paused); !slices.Equal(m.DisabledAdapters, []string{"helper-claude-code"}) {
+	if _, m := resign(paused); !slices.Equal(m.DisabledAdapters, []string{"helper-claude-code", "helper-antigravity"}) {
 		t.Fatalf("PostHog down: disabledAdapters %v", m.DisabledAdapters)
 	}
 }

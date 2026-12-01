@@ -6,6 +6,7 @@ package helper
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sync"
@@ -21,8 +22,9 @@ import (
 
 // Adapter ids: the router adapters this Link serves, one per provider app.
 const (
-	AdapterClaudeCode = "helper-claude-code"
-	AdapterCodex      = "helper-codex"
+	AdapterClaudeCode  = "helper-claude-code"
+	AdapterCodex       = "helper-codex"
+	AdapterAntigravity = "helper-antigravity"
 )
 
 // AdapterID is the Claude Code adapter (kept for callers from before Codex).
@@ -61,6 +63,8 @@ type Helper struct {
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
 	held    bool
+	// reported are the providers the last hello reported.
+	reported []string
 
 	statusMu sync.Mutex
 	checks   map[string]*statusCheck          // the status check running for each profile directory
@@ -171,25 +175,52 @@ func (c *statusCheck) wait(ctx context.Context) bool {
 func providerInfo(id string, st driver.ProviderStatus) protocol.ProviderInfo {
 	return protocol.ProviderInfo{
 		ID: id, PinnedVersion: st.Installed, SignedIn: st.SignedIn, AccountType: st.AccountType,
-		OrgID: st.OrgID, AccountEmail: st.AccountEmail, Managed: st.Managed,
+		OrgID: st.OrgID, AccountEmail: st.AccountEmail, Managed: st.Managed, Models: slices.Clone(st.Models),
 	}
 }
 
-// Hello reports versions and the state of every provider app. The status checks run at once and Hello waits for
-// them for at most HelloBudget, so the relay gets its hello in time however slow a provider is.
-func (h *Helper) Hello(ctx context.Context, rec pairing.Record) protocol.Hello {
+// sameInfo reports whether two provider reports say the same.
+func sameInfo(a, b protocol.ProviderInfo) bool {
+	am, bm := a.Models, b.Models
+	a.Models, b.Models = nil, nil
+	return reflect.DeepEqual(a, b) && slices.Equal(am, bm)
+}
+
+// Reported reports whether the last hello reported provider id, which the relay then accepts.
+func (h *Helper) Reported(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.reported, id)
+}
+
+// Hello reports versions and the state of every provider app the relay accepts: protocol.BaseProviders, and those
+// in relayProviders. The status checks run at once and Hello waits for them for at most HelloBudget, so the relay
+// gets its hello in time however slow a provider is. A provider the relay doesn't accept is neither checked nor
+// reported, and the relay never sends it a turn.
+func (h *Helper) Hello(ctx context.Context, rec pairing.Record, relayProviders []string) protocol.Hello {
 	budget := h.HelloBudget
 	if budget <= 0 {
 		budget = DefaultHelloBudget
 	}
 	wctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	checks := make([]*statusCheck, len(h.Providers))
-	for i, p := range h.Providers {
+	var providers []Provider
+	var ids []string
+	for _, p := range h.Providers {
+		if id := p.Driver.ID(); slices.Contains(protocol.BaseProviders, id) || slices.Contains(relayProviders, id) {
+			providers = append(providers, p)
+			ids = append(ids, id)
+		}
+	}
+	h.mu.Lock()
+	h.reported = ids
+	h.mu.Unlock()
+	checks := make([]*statusCheck, len(providers))
+	for i, p := range providers {
 		checks[i] = h.statusCheck(ctx, h.Profile(rec, p.Driver), p.Driver)
 	}
 	infos := []protocol.ProviderInfo{}
-	for i, p := range h.Providers {
+	for i, p := range providers {
 		id, c := p.Driver.ID(), checks[i]
 		if c.wait(wctx) {
 			if c.err != nil {
@@ -208,7 +239,7 @@ func (h *Helper) Hello(ctx context.Context, rec pairing.Record) protocol.Hello {
 		infos = append(infos, reported)
 		go func() {
 			<-c.done
-			if c.err == nil && providerInfo(id, c.st) != reported && h.Changed != nil {
+			if c.err == nil && !sameInfo(providerInfo(id, c.st), reported) && h.Changed != nil {
 				h.Changed()
 			}
 		}()

@@ -248,10 +248,17 @@ func PlanName(plan string) string {
 		return "Enterprise"
 	case "plus":
 		return "Plus"
-	case "free":
+	case "free", "free-tier":
 		return "Free"
 	}
 	return plan
+}
+
+// OwnAppMissing says a provider that runs on the person's own app (Gemini on Antigravity) can't be used because the
+// app isn't installed here.
+func OwnAppMissing(account, app string) string {
+	return account + " runs on your own " + app + " app (agy), which isn't installed on this computer. " +
+		"Install it from antigravity.google, then try again."
 }
 
 // ServiceInstalled says the Link now starts with the computer.

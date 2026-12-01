@@ -155,7 +155,7 @@ type noTurns struct{}
 func (noTurns) HandleTurn(context.Context, pairing.Record, protocol.Turn, func(protocol.StreamEvent)) {
 }
 func (noTurns) Cancel(string)                                        {}
-func (noTurns) Hello(context.Context, pairing.Record) protocol.Hello { return protocol.Hello{} }
+func (noTurns) Hello(context.Context, pairing.Record, []string) protocol.Hello { return protocol.Hello{} }
 
 // TestPairingAcceptStep (security re-review M3): once the code is confirmed in Firmary, the relay offers the binding
 // and the Link pairs only on the person's yes. A no sends pairing_decline and starts over with a new key. With

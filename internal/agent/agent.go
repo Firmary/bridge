@@ -20,6 +20,7 @@ import (
 
 	"github.com/Firmary/bridge/internal/devicekey"
 	"github.com/Firmary/bridge/internal/driver"
+	"github.com/Firmary/bridge/internal/driver/antigravity"
 	"github.com/Firmary/bridge/internal/driver/claudecode"
 	"github.com/Firmary/bridge/internal/driver/codex"
 	"github.com/Firmary/bridge/internal/fsperm"
@@ -52,23 +53,31 @@ var Environments = map[string]Environment{
 type ProviderInfo struct {
 	ID      string // protocol provider id
 	Adapter string // router adapter
-	Account string // what the person signs in to: "Claude", "ChatGPT"
-	App     string // the provider's app the Link runs: "Claude Code", "Codex"
+	Account string // what the person signs in to: "Claude", "ChatGPT", "Gemini"
+	App     string // the provider's app the Link runs: "Claude Code", "Codex", "Antigravity"
+	// Own: the app is the person's own install, which the Link finds and never downloads or updates (Antigravity).
+	// Without it installed the provider is simply absent.
+	Own bool
+	// Names are what a person may type for it (sign-in gemini), the first one shown in help.
+	Names []string
 }
 
 // Providers are the provider apps the Link runs, in hello order.
 var Providers = []ProviderInfo{
-	{ID: claudecode.ID, Adapter: helper.AdapterClaudeCode, Account: "Claude", App: "Claude Code"},
-	{ID: codex.ID, Adapter: helper.AdapterCodex, Account: "ChatGPT", App: "Codex"},
+	{ID: claudecode.ID, Adapter: helper.AdapterClaudeCode, Account: "Claude", App: "Claude Code",
+		Names: []string{"claude", "claude-code", "anthropic"}},
+	{ID: codex.ID, Adapter: helper.AdapterCodex, Account: "ChatGPT", App: "Codex", Names: []string{"chatgpt", "codex", "openai"}},
+	{ID: antigravity.ID, Adapter: helper.AdapterAntigravity, Account: "Gemini", App: "Antigravity", Own: true,
+		Names: []string{"gemini", "antigravity", "google", "agy"}},
 }
 
-// ProviderByName finds a provider by what a person types: claude, chatgpt, or the provider id.
+// ProviderByName finds a provider by what a person types (claude, chatgpt, gemini) or its provider id.
 func ProviderByName(name string) (ProviderInfo, bool) {
-	switch strings.ToLower(name) {
-	case "claude", "claude-code", "anthropic":
-		return Providers[0], true
-	case "chatgpt", "codex", "openai":
-		return Providers[1], true
+	name = strings.ToLower(name)
+	for _, p := range Providers {
+		if p.ID == name || slices.Contains(p.Names, name) {
+			return p, true
+		}
 	}
 	return ProviderInfo{}, false
 }
@@ -95,6 +104,7 @@ type Agent struct {
 	Log     *logx.Logger
 	Claude  *claudecode.Driver
 	Codex   *codex.Driver
+	Gemini  *antigravity.Driver
 	Helper  *helper.Helper
 	Updater *update.Updater
 
@@ -154,13 +164,15 @@ func Open(o Options) (*Agent, error) {
 		log.Close()
 		return nil, err
 	}
+	a.Gemini = antigravity.New(antigravity.WithClientVersion(o.Version))
 	a.Updater = &update.Updater{Dir: a.UpdateDir(), Version: o.Version, Platform: update.ThisPlatform(),
 		ManifestURL: update.ManifestURL, Keys: update.Keys(), Log: log}
 	tickets := ticket.NewVerifier(keys, nil)
 	tickets.Remember(filepath.Join(a.EnvDir, "used-tickets.json"))
 	a.Helper = &helper.Helper{
-		Providers: []helper.Provider{{Adapter: helper.AdapterClaudeCode, Driver: a.Claude}, {Adapter: helper.AdapterCodex, Driver: a.Codex}},
-		Verifier:  tickets, DataDir: a.EnvDir, Version: o.Version, Ring: o.Ring, Env: o.EnvName, Log: log,
+		Providers: []helper.Provider{{Adapter: helper.AdapterClaudeCode, Driver: a.Claude}, {Adapter: helper.AdapterCodex, Driver: a.Codex},
+			{Adapter: helper.AdapterAntigravity, Driver: a.Gemini}},
+		Verifier: tickets, DataDir: a.EnvDir, Version: o.Version, Ring: o.Ring, Env: o.EnvName, Log: log,
 		Disabled: a.Updater.Disabled, HelloExtra: a.helloExtra,
 		// A status check that outlasted hello changes only this process's report, so no other process is told.
 		Changed: a.refreshHere,
@@ -175,8 +187,11 @@ func (a *Agent) Close() { a.Log.Close() }
 func (a *Agent) UpdateDir() string { return filepath.Join(a.Root, "update") }
 
 func (a *Agent) driver(id string) driver.SignInDriver {
-	if id == codex.ID {
+	switch id {
+	case codex.ID:
 		return a.Codex
+	case antigravity.ID:
+		return a.Gemini
 	}
 	return a.Claude
 }
@@ -186,6 +201,11 @@ func (a *Agent) Driver(id string) driver.SignInDriver { return a.driver(id) }
 
 // Pin is the provider version this Link runs: the last one an accepted update manifest set, else the build's own.
 func (a *Agent) Pin(id string) driver.Pin {
+	if id == antigravity.ID {
+		// The person's own agy: no pin. Report its version, which tickets name.
+		v, _ := a.Gemini.Installed()
+		return driver.Pin{Version: v}
+	}
 	if p, ok := a.Updater.Pin(id); ok {
 		return p
 	}
@@ -198,6 +218,9 @@ func (a *Agent) Pin(id string) driver.Pin {
 // Present reports whether the pinned copy of a provider is already on disk, so status checks can verify it without
 // downloading anything.
 func (a *Agent) Present(id string) bool {
+	if id == antigravity.ID {
+		return false // nothing of the Link's own to verify
+	}
 	_, err := os.Stat(filepath.Join(a.Root, "providers", id, "versions", a.Pin(id).Version))
 	return err == nil
 }
@@ -408,6 +431,7 @@ func (a *Agent) CancelPairing() {
 // waits for a new code. Without a running connection (the unpair command) it deletes the files itself.
 func (a *Agent) Unpair() error {
 	a.cancelSignIns()
+	defer a.SignOutOthers(context.Background(), "")
 	a.mu.Lock()
 	c := a.client
 	a.mu.Unlock()
@@ -423,6 +447,35 @@ func (a *Agent) Unpair() error {
 	}
 	a.Log.Log(logx.Unpaired, logx.Fields{})
 	return nil
+}
+
+// SignOutOthers signs agy out of every Gemini profile on this computer except the person keep's (none when keep is
+// empty), with agy's own logout, then deletes that profile. A person's Google sign-in serves only that person
+// (Antigravity terms, "sharing, pooling, or reselling individual entitlements across multiple users"): after an
+// unpair, or a pairing to someone else, the earlier person's sign-in must not stay where it could answer for anyone.
+// A profile agy can't sign out is kept and tried again next time.
+func (a *Agent) SignOutOthers(ctx context.Context, keep string) {
+	dir := filepath.Join(a.EnvDir, "profiles")
+	users, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, u := range users {
+		prof := filepath.Join(dir, u.Name(), antigravity.ID)
+		if u.Name() == keep || !u.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(prof); err != nil {
+			continue
+		}
+		p := driver.Profile{UserID: u.Name(), Dir: prof}
+		if err := a.Gemini.SignOut(ctx, p); err != nil {
+			a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired_failed"})
+			continue
+		}
+		_ = os.RemoveAll(prof)
+		a.Log.Log(logx.ProviderSignOut, logx.Fields{Provider: antigravity.ID, Reason: "unpaired"})
+	}
 }
 
 // pendingSignIn is a provider sign-in the relay asked for: the pairing it signs in for, the latest connection's send,
@@ -465,9 +518,11 @@ func (a *Agent) relaySignIn(ctx context.Context, rec pairing.Record, provider st
 		return
 	}
 	d := a.driver(p.ID)
-	kind := driver.SignInBrowser
+	// The first kind suits a computer with a browser; the last, a server reached from any browser.
+	kinds := d.Kinds()
+	kind := kinds[0]
 	if a.Opts.Kind == protocol.KindServer {
-		kind = d.Kinds()[1]
+		kind = kinds[len(kinds)-1]
 	}
 	pasteCode := slices.Contains(d.Kinds(), driver.SignInPasteCode)
 	a.mu.Lock()
@@ -611,6 +666,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		ShowReady: func(rec pairing.Record) {
 			// A new version proves itself by getting through to Firmary.
 			committed.Do(func() { a.commitUpdate() })
+			go a.SignOutOthers(ctx, rec.UserID)
 			if h.Ready != nil {
 				h.Ready(rec)
 			}
@@ -618,6 +674,7 @@ func (a *Agent) Run(ctx context.Context, h Hooks) error {
 		ShowOffline: h.Offline,
 		ShowUnpaired: func() {
 			a.cancelSignIns()
+			go a.SignOutOthers(ctx, "")
 			a.ForgetNames()
 			if h.Unpaired != nil {
 				h.Unpaired()
@@ -688,6 +745,9 @@ func (a *Agent) configureUpdater() {
 	u.Restart = func(path string) error { return Restart(path) }
 	u.Changed = a.RefreshHello
 	for _, p := range Providers {
+		if p.Own {
+			continue // the person's own app updates itself
+		}
 		id := p.ID
 		u.Providers = append(u.Providers, update.Provider{
 			ID:      id,

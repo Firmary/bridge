@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -516,7 +517,7 @@ func TestHelloDoesNotWaitForSlowProvider(t *testing.T) {
 		sd.Driver = h.Providers[0].Driver
 		h.Providers[0].Driver = sd
 	})
-	if p := g.hello.Providers; len(p) != 1 || p[0] != (protocol.ProviderInfo{ID: claudecode.ID}) {
+	if p := g.hello.Providers; len(p) != 1 || !reflect.DeepEqual(p[0], protocol.ProviderInfo{ID: claudecode.ID}) {
 		t.Fatalf("hello while the check runs: %+v", p)
 	}
 	if d := time.Since(start); d > 5*time.Second {
