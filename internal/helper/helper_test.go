@@ -127,8 +127,8 @@ func startRig(t *testing.T, configure func(*helper.Helper)) *rig {
 			rec, _ := pairing.Load(g.pairingPath)
 			g.unpaired <- rec
 		},
-		AskAccept:  func(context.Context, string, string, string) (bool, bool) { return true, true },
-		Refresh:    refresh, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond})
+		AskAccept: func(context.Context, string, string, string) (bool, bool) { return true, true },
+		Refresh:   refresh, MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
