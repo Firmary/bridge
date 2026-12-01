@@ -108,14 +108,17 @@ type Agent struct {
 	Helper  *helper.Helper
 	Updater *update.Updater
 
-	keys      []ed25519.PublicKey
-	refresh   chan struct{}
-	mu        sync.Mutex
-	connects  int
-	client    *relay.Client             // the running connection, once Run started it
-	code      string                    // a pairing code given before Run
-	signingIn map[string]*pendingSignIn // provider sign-ins the relay asked for, running now
-	cleanup   sync.Mutex                // one SignOutOthers at a time
+	keys    []ed25519.PublicKey
+	refresh chan struct{}
+	// wroteRefresh is what this process last wrote to the refresh file (RefreshHello), to tell its own writes from
+	// another process's.
+	wroteRefresh string
+	mu           sync.Mutex
+	connects     int
+	client       *relay.Client             // the running connection, once Run started it
+	code         string                    // a pairing code given before Run
+	signingIn    map[string]*pendingSignIn // provider sign-ins the relay asked for, running now
+	cleanup      sync.Mutex                // one SignOutOthers at a time
 }
 
 // decodeKey decodes a base64 public key in standard or URL alphabet, padded or not (a --ticket-key-file from the
@@ -332,7 +335,11 @@ func (a *Agent) refreshPath() string { return filepath.Join(a.EnvDir, ".hello-re
 // RefreshHello asks the running Link (this process, or the service, through a file it watches) to send a fresh
 // hello, for example after a sign-in.
 func (a *Agent) RefreshHello() {
-	_ = os.WriteFile(a.refreshPath(), []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	a.mu.Lock()
+	a.wroteRefresh = stamp
+	a.mu.Unlock()
+	_ = os.WriteFile(a.refreshPath(), []byte(stamp), 0o600)
 	a.refreshHere()
 }
 
@@ -354,6 +361,21 @@ func (a *Agent) watchRefresh(ctx context.Context, out chan<- struct{}) {
 		return time.Time{}
 	}
 	last := mtime()
+	// changed notes a change of the refresh file. One another process wrote (a sign-in or sign-out in the terminal)
+	// drops the Gemini statuses this process cached, so the next hello asks agy again.
+	changed := func(m time.Time) {
+		if m.Equal(last) {
+			return
+		}
+		last = m
+		b, _ := os.ReadFile(a.refreshPath())
+		a.mu.Lock()
+		own := string(b) == a.wroteRefresh
+		a.mu.Unlock()
+		if !own {
+			a.Gemini.ForgetAll()
+		}
+	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	periodic := time.Now()
@@ -362,16 +384,13 @@ func (a *Agent) watchRefresh(ctx context.Context, out chan<- struct{}) {
 		case <-ctx.Done():
 			return
 		case <-a.refresh:
-			last = mtime() // this process's own RefreshHello wrote it: no other process changed a sign-in
+			changed(mtime())
 		case <-tick.C:
 			m := mtime()
 			if m.Equal(last) && time.Since(periodic) < 15*time.Minute {
 				continue
 			}
-			if !m.Equal(last) {
-				a.Gemini.ForgetAll() // a sign-in or sign-out in another process: ask agy again
-			}
-			last = m
+			changed(m)
 		}
 		periodic = time.Now()
 		select {
