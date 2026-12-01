@@ -1,7 +1,12 @@
 **Beta and unsigned.** Firmary Bridge connects your own Claude, ChatGPT or Google plan to Firmary. This build isn't signed by
 Apple or Microsoft yet, so your computer warns the first time you open it. A signed build is coming.
 
-**New in 0.3.8:** Firmary Bridge can run Gemini on your own Google plan, through Google's Antigravity app (`agy`)
+**New in 0.3.9:** when your Google plan runs out of Gemini quota, Firmary now knows when it comes back, from the time
+Antigravity gives, and waits until then. Firmary also sees which Google account Antigravity signed in with. If Google
+ever suspends that account, Firmary lifts the hold only when the same account signs back in. The Bridge reads both from
+what Antigravity prints and still never opens Antigravity's sign-in.
+
+**0.3.8:** Firmary Bridge can run Gemini on your own Google plan, through Google's Antigravity app (`agy`)
 installed on your computer. Install it from antigravity.google; the Bridge doesn't download it or change it.
 Antigravity signs you in itself and keeps your sign-in; the Bridge only asks it whether you're signed in, your plan and which models you
 have. Firmary's instructions and tools are added the ways Antigravity supports, and anything else Antigravity asks to

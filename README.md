@@ -20,9 +20,10 @@ what they show is Firmary Bridge.
 
 ## Status
 
-**Beta, unsigned.** Version 0.3.8 is the latest GitHub release: it can run Gemini on the person's own Google plan
-through their own Antigravity app (`agy`), once Firmary's relay names Gemini (see "Gemini on the person's own
-Antigravity" below and SCHEMA-CHANGES.md §11). 0.3.7 got the ChatGPT plan, workspace and email from
+**Beta, unsigned.** Version 0.3.9 is the latest GitHub release: it tells Firmary when a used-up Gemini quota resets
+and which Google account agy signed in with, both from agy's own output (SCHEMA-CHANGES.md §12). 0.3.8 can run Gemini
+on the person's own Google plan through their own Antigravity app (`agy`), once Firmary's relay names Gemini (see
+"Gemini on the person's own Antigravity" below and SCHEMA-CHANGES.md §11). 0.3.7 got the ChatGPT plan, workspace and email from
 Codex itself (`account/read`) instead of reading Codex's sign-in file. 0.3.6 gave a turn Firmary's own tools when Firmary
 turns them on, so the assistant inside Firmary can look up and change the firm's records with exactly the person's
 access, with every change waiting for approval in Firmary. 0.3.5 named the Linux desktop package `firmary-bridge`, stopped Windows
