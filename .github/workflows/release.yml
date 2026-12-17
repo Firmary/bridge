@@ -69,8 +69,8 @@ jobs:
 
   build-macos:
     needs: check
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: macos-latest
+    # Firmary's own Mac (OpenBot's ios/remote-mac/runner.sh): GitHub's Macs are never used (D1438).
+    runs-on: [self-hosted, macOS, pixl-test]
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.check.outputs.version }}

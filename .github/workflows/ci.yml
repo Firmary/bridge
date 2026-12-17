@@ -52,8 +52,10 @@ jobs:
 
   macos:
     # The macOS tray needs cgo, which only builds on a Mac.
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: macos-latest
+    # Firmary's own Mac (OpenBot's ios/remote-mac/runner.sh): GitHub's Macs are never used (D1438). This repository
+    # is public, so a pull request from a fork never runs on it: only pushes and pull requests from this repository.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, pixl-test]
     timeout-minutes: 15
     env:
       CGO_ENABLED: "1"
