@@ -14,8 +14,10 @@ concurrency:
 
 jobs:
   test:
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: ubuntu-latest
+    # This repository is public, so a pull request from a fork never runs on it.
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.CI_RUNNER) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -38,8 +40,10 @@ jobs:
   linux-no-systemd:
     # The server install line in a clean Ubuntu container, which has no systemd (like Docker, WSL and small VPS
     # images): as root, as a normal user and with cron, it must pair and keep running in the background.
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: ubuntu-latest
+    # This repository is public, so a pull request from a fork never runs on it.
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.CI_RUNNER) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -83,8 +87,10 @@ jobs:
 
   windows:
     # What only runs on Windows: the pairing-code box (a real dialog on the runner's desktop) and the Windows paths.
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: windows-latest
+    # This repository is public, so a pull request from a fork never runs on it.
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_WINDOWS) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
