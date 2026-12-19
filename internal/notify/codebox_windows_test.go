@@ -16,6 +16,16 @@ var (
 	procSetWindowTextW  = user32.NewProc("SetWindowTextW")
 )
 
+// onDesktop skips a test that needs the box on screen when the process runs in session 0, where services and
+// Firmary's CI runner (a scheduled task as SYSTEM) run and no desktop shows a window.
+func onDesktop(t *testing.T) {
+	t.Helper()
+	var session uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err == nil && session == 0 {
+		t.Skip("session 0 has no desktop to show the code box on")
+	}
+}
+
 // shown waits for the code box to be on screen and returns its window. Windows shows a dialog once it has set it
 // up, so this is the check that it actually appears.
 func shown(t *testing.T) uintptr {
@@ -67,6 +77,7 @@ func setText(h uintptr, s string) {
 
 // The regression: the box must be on screen, take a code and hand it back on Connect.
 func TestCodeBoxShowsAndReturnsTheCode(t *testing.T) {
+	onDesktop(t)
 	ch := ask(context.Background())
 	h := shown(t)
 	if e, _, _ := procIsWindowEnabled.Call(item(h, idOK)); e != 0 {
@@ -90,6 +101,7 @@ func TestCodeBoxShowsAndReturnsTheCode(t *testing.T) {
 }
 
 func TestCodeBoxCancel(t *testing.T) {
+	onDesktop(t)
 	ch := ask(context.Background())
 	h := shown(t)
 	setText(item(h, idCode), "ABCD-EFGH")
@@ -101,6 +113,7 @@ func TestCodeBoxCancel(t *testing.T) {
 
 // Asking while a box is open (a second click on Enter pairing code…) raises that box; it doesn't open another.
 func TestCodeBoxOneAtATime(t *testing.T) {
+	onDesktop(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	first := ask(ctx)
 	h := shown(t)

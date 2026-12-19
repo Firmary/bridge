@@ -25,8 +25,8 @@ concurrency:
 jobs:
   check:
     if: github.event_name == 'push'
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: ubuntu-latest
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER) }}
     timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -111,8 +111,8 @@ jobs:
 
   build-other:
     needs: check
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: ubuntu-latest
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER) }}
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -163,8 +163,8 @@ jobs:
 
   publish:
     needs: [check, build-macos, build-other]
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: ubuntu-latest
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER) }}
     timeout-minutes: 15
     environment: release
     permissions:
@@ -226,8 +226,8 @@ jobs:
   refresh-manifest:
     # From main only: a manual run on another branch would sign with that branch's code and provider pins.
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    # GitHub-hosted only. This code runs on people's computers; never build it on a self-hosted runner.
-    runs-on: ubuntu-latest
+    # Our own runners (D1438): a fresh VM for this one job, terminated after it, so no earlier job's state reaches this build.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER) }}
     timeout-minutes: 10
     environment: release
     permissions:

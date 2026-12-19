@@ -75,7 +75,7 @@ also carried copies under those old names while firmary.app moved to the new one
   `firmary-link sign-in claude|chatgpt --device`, `firmary-link sign-in gemini`, `firmary-link service status`.
 
 A `vX.Y.Z` tag (plain semver, 0.2.0 or later) on a commit on `main` builds and publishes the release
-(`.github/workflows/release.yml`, GitHub-hosted runners only); an hourly run from `main` re-signs the latest manifest,
+(`.github/workflows/release.yml`, on Firmary's own runners: a fresh VM per job, and Firmary's own Mac); an hourly run from `main` re-signs the latest manifest,
 only once its existing signature verifies, when its content changed or it expires within 23 days. Both fill
 `disabledAdapters` from Firmary's kill switches, the PostHog flags `kill__bridge__helper-claude-code`,
 `kill__bridge__helper-codex` and `kill__bridge__helper-antigravity` (on for everyone pauses that adapter; each flag
@@ -287,7 +287,8 @@ signed in to: `FIRMARY_HELPER_REAL_AGY_PROFILE=DIR go test ./internal/driver/ant
 (`FIRMARY_HELPER_REAL_AGY` picks the executable).
 
 CI (`.github/workflows/ci.yml`) runs gofmt, vet, the race tests, the tests on Windows (the code box opens on the
-runner's desktop), and builds for macOS (with cgo, on a hosted Mac), Windows and Linux on GitHub-hosted runners.
+runner's desktop), and builds for macOS (with cgo, on Firmary's own Mac), Windows and Linux on Firmary's own runners. A pull request
+from a fork runs none of it.
 
 The Windows executable's manifest (Common Controls 6, per-monitor DPI), version details and icon come from
 `cmd/firmary-link/winres/winres.json`, compiled into the committed `rsrc_windows_*.syso` files that `go build`
