@@ -19,10 +19,6 @@ import (
 // outside it and runs commands it judges safe without asking, so permissionAnswer would never see them.
 const askingMode = "default"
 
-// MaxOutputTokensCap bounds the ticket's maxOutputTokens. agy has no setting that caps a turn's output, so the value
-// is only checked, not enforced (as for Codex).
-const MaxOutputTokensCap = 128000
-
 // firmaryServer is the name Firmary's MCP server has in agy's session; agy names its tools mcp_firmary_<tool>.
 const (
 	firmaryServer = "firmary"
@@ -102,7 +98,7 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	if !ModelRe.MatchString(t.Model) {
 		return fail(protocol.ClassPolicy, "model_invalid")
 	}
-	if t.MaxOutputTokens <= 0 || t.MaxOutputTokens > MaxOutputTokensCap {
+	if t.MaxOutputTokens <= 0 {
 		return fail(protocol.ClassPolicy, "max_output_tokens_invalid")
 	}
 	gen := d.generation(p)

@@ -69,7 +69,7 @@ also carried copies under those old names while firmary.app moved to the new one
   start with the server and keep running after logout (`firmary-link service install`: a systemd user unit with
   `loginctl enable-linger`, or a background process where systemd doesn't run), pairs it with that code (the
   server prints the code; the person confirms in Firmary) and sends the person back to Firmary, which shows the
-  Claude or ChatGPT sign-in. It works on any 64-bit Linux, systemd or not: Docker, WSL and small VPS images too. If
+  Claude, ChatGPT or Gemini sign-in. It works on any 64-bit Linux, systemd or not: Docker, WSL and small VPS images too. If
   the service can't be set up at all, it still pairs and then runs in that window. Later:
   `firmary-link status`, `firmary-link pair --code ABCD-EFGH`, `firmary-link unpair`,
   `firmary-link sign-in claude|chatgpt --device`, `firmary-link sign-in gemini`, `firmary-link service status`.
@@ -203,7 +203,8 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   start the Link goes back to the previous version. New provider pins move the pinned Claude Code and Codex the same
   way. Nobody sees anything unless something fails.
 - **Always on.** `firmary-link service install|uninstall|status`: a systemd unit (user-level when not root, with
-  restart and `MemoryMax`), a launchd agent on macOS, a logon task on Windows. On Linux without a running systemd
+  restart; on update, existing units installed by Bridge automatically drop the old `MemoryHigh`/`MemoryMax`/`TasksMax`
+  limits, or run `firmary-link service install` again to refresh a custom/root unit), a launchd agent on macOS, a logon task on Windows. On Linux without a running systemd
   (a container, WSL, a small VPS image, or a user without a systemd session) it is a background process instead: a
   small supervisor (`firmary-link supervise DIR`), detached from the terminal, runs the Link and starts it again
   whenever it stops, and an `@reboot` crontab line starts it when the server restarts if cron runs there (if not,

@@ -429,8 +429,8 @@ func TestLaunchProfile(t *testing.T) {
 		t.Fatalf("turn with a profile: %+v", evs)
 	}
 	g.stop()
-	args := testkit.ReadDir(t, g.dump)
-	if !strings.Contains(args, "[--tools]\n[WebSearch]\n") || strings.Contains(args, testkit.SystemPromptCanary) {
+	args, _ := os.ReadFile(filepath.Join(g.dump, "args"))
+	if !strings.Contains(string(args), "[--tools]\n[WebSearch]\n") || strings.Contains(string(args), testkit.SystemPromptCanary) {
 		t.Errorf("claude args:\n%s", args)
 	}
 	written := testkit.ReadDir(t, filepath.Join(g.data, "logs"))
@@ -619,8 +619,8 @@ func (d *countingDriver) Run(ctx context.Context, p driver.Profile, t driver.Tur
 	return d.Driver.Run(ctx, p, t, emit)
 }
 
-// TestBusyTurnNeverAsksProvider: a turn that arrives while another runs is refused as busy before the provider is
-// asked anything, so its status check can't rewrite the running turn's provider profile (review F1).
+// TestBusyTurnNeverAsksProvider: a turn arriving while the Link is held for an update is refused as busy before the
+// provider is asked anything; otherwise concurrent turns both run and finish cleanly.
 func TestBusyTurnNeverAsksProvider(t *testing.T) {
 	var cd *countingDriver
 	g := startRig(t, func(h *helper.Helper) {
@@ -629,24 +629,49 @@ func TestBusyTurnNeverAsksProvider(t *testing.T) {
 		h.Providers[0].Driver = cd
 	})
 	r := g.r
-	c := r.Claims(g.dev, pinVersion, "", testkit.SlowPrompt)
-	if err := r.SendTurn(c, "", testkit.SlowPrompt); err != nil {
+
+	// While the updater holds the Link, a turn is refused as busy without touching the provider.
+	if !g.h.Hold() {
+		t.Fatal("Hold failed on idle Link")
+	}
+	before := cd.statuses.Load()
+	held := r.Claims(g.dev, pinVersion, "", testkit.PromptCanary)
+	if err := r.SendTurn(held, "", testkit.PromptCanary); err != nil {
+		t.Fatal(err)
+	}
+	if evs := terminal(t, r, held.TicketID); len(evs) != 1 || evs[0].Pattern != "busy" {
+		t.Fatalf("held turn: %+v, want busy", evs)
+	}
+	if n := cd.statuses.Load(); n != before {
+		t.Fatalf("the busy turn asked the provider for its status (%d calls)", n-before)
+	}
+	g.h.Release()
+
+	// Concurrent turns both run without being refused as busy.
+	c1 := r.Claims(g.dev, pinVersion, "", testkit.SlowPrompt)
+	if err := r.SendTurn(c1, "", testkit.SlowPrompt); err != nil {
 		t.Fatal(err)
 	}
 	recv(t, cd.running, "first turn running")
-	before := cd.statuses.Load()
 
 	c2 := r.Claims(g.dev, pinVersion, "", testkit.PromptCanary)
 	if err := r.SendTurn(c2, "", testkit.PromptCanary); err != nil {
 		t.Fatal(err)
 	}
-	if evs := terminal(t, r, c2.TicketID); len(evs) != 1 || evs[0].Pattern != "busy" {
-		t.Fatalf("second turn: %+v, want busy", evs)
+	// Collect events for both turns until both reach a terminal event.
+	done := map[string]protocol.StreamEvent{}
+	for len(done) < 2 {
+		m := recv(t, r.Events, "concurrent turn event")
+		if m.Event.T == protocol.EvDone || m.Event.T == protocol.EvError {
+			done[m.TurnID] = m.Event
+		}
 	}
-	if n := cd.statuses.Load(); n != before {
-		t.Fatalf("the busy turn asked the provider for its status (%d calls)", n-before)
+	if done[c2.TicketID].T != protocol.EvDone {
+		t.Fatalf("second concurrent turn: %+v, want done", done[c2.TicketID])
 	}
-	terminal(t, r, c.TicketID) // the slow turn ends at its deadline
+	if done[c1.TicketID].T != protocol.EvError || done[c1.TicketID].Pattern != "turn_timeout" {
+		t.Fatalf("first slow turn: %+v, want turn_timeout", done[c1.TicketID])
+	}
 }
 
 // TestCodexTurnThroughLink: with Codex signed in to a ChatGPT Business workspace, a ticket for the helper-codex
@@ -724,6 +749,31 @@ func TestCodexTurnThroughLink(t *testing.T) {
 	}
 	if evs := terminal(t, g.r, c.TicketID); len(evs) != 1 || evs[0].Pattern != "adapter_disabled" {
 		t.Fatalf("got %+v, want adapter_disabled", evs)
+	}
+	paused = false
+
+	// A queued Codex turn waits for the profile lock before checking the account, so a sign-out or account change
+	// before it runs is caught rather than running under an unchecked login.
+	released := make(chan struct{})
+	locked := make(chan struct{})
+	go func() {
+		_ = cdrv.WithProfileLock(context.Background(), prof, func(context.Context) error {
+			close(locked)
+			<-released
+			return nil
+		})
+	}()
+	<-locked
+	queued := codexClaims()
+	if err := g.r.SendTurn(queued, "", testkit.PromptCanary); err != nil {
+		t.Fatal(err)
+	}
+	// Release the lock, then immediately sign out while the queued turn is about to run — or sign out under the lock
+	// by removing auth.json before releasing to simulate a different account landing before the turn acquires the lock.
+	os.Remove(filepath.Join(prof.Dir, "home", "auth.json"))
+	close(released)
+	if evs := terminal(t, g.r, queued.TicketID); len(evs) != 1 || evs[0].Pattern != "not_signed_in" {
+		t.Fatalf("queued turn after account change: got %+v, want not_signed_in", evs)
 	}
 }
 

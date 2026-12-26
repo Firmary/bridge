@@ -362,6 +362,9 @@ func runTerminal(args []string, pairOnly bool) error {
 	defer stop()
 	out.Banner(version, runtime.GOOS, runtime.GOARCH)
 	if !pairOnly {
+		if c.env == "prod" {
+			_ = service.MigrateSystemd(c.service("run"))
+		}
 		for _, p := range agent.Providers {
 			if err := a.Ensure(ctx, p.ID); err != nil {
 				(&console.Printer{W: os.Stderr}).ProviderFailed(p.App, err)
@@ -678,9 +681,6 @@ func serviceCmd(args []string) error {
 	cfg := c.service("run")
 	switch rest[0] {
 	case "install":
-		if !update.IsRelease(version) && c.env == "prod" && os.Getenv("FIRMARY_LINK_ALLOW_DEV_SERVICE") == "" {
-			return errors.New("a development build doesn't install a service")
-		}
 		if runtime.GOOS == "linux" {
 			// systemd starts the unit without this shell's XDG_DATA_HOME (or HOME, under sudo -u), so name the data
 			// directory `pair` and `sign-in` just used, or the service would look for its pairing somewhere else.

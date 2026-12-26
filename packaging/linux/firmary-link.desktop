@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Firmary Bridge
-Comment=Connect your own Claude or ChatGPT plan to Firmary
+Comment=Connect your own Claude, ChatGPT or Google plan to Firmary
 Exec=firmary-link
 Icon=firmary-link
 Terminal=false

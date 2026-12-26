@@ -79,10 +79,10 @@ Installed-Size: $size
 Section: net
 Priority: optional
 Homepage: https://github.com/Firmary/bridge
-Description: connect your own Claude or ChatGPT plan to Firmary
- Firmary Bridge runs on your computer or server and connects the Claude or
- ChatGPT plan you already have to Firmary. It sits in the tray on a desktop
- and runs headless on a server.
+Description: connect your own Claude, ChatGPT or Google plan to Firmary
+ Firmary Bridge runs on your computer or server and connects the Claude,
+ ChatGPT or Google plan you already have to Firmary. It sits in the tray on a
+ desktop and runs headless on a server.
 CONTROL
 chmod 0644 "$pkg/DEBIAN/control"
 

@@ -146,12 +146,14 @@ func FakeClaude(dumpDir string) []byte {
 	b.WriteString(`if [ "$1" = "auth" ]; then printf '%s\n' ` + q(status) + "; exit 0; fi\n")
 	b.WriteString("env > " + q(filepath.Join(dumpDir, "env")) + "\n")
 	b.WriteString(`for a in "$@"; do printf '[%s]\n' "$a"; done > ` + q(filepath.Join(dumpDir, "args")) + "\n")
-	// The MCP config named by --mcp-config, and its mode as ls shows it, as they were while the run went on.
+	// The MCP config and system prompt files, and their modes as ls shows them, while the run goes on.
 	b.WriteString(`prev=; for a in "$@"; do if [ "$prev" = --mcp-config ]; then cat "$a" > ` + q(filepath.Join(dumpDir, "mcp-config")) +
-		`; ls -l "$a" | cut -c1-10 > ` + q(filepath.Join(dumpDir, "mcp-config-mode")) + `; fi; prev=$a; done` + "\n")
+		`; ls -l "$a" | cut -c1-10 > ` + q(filepath.Join(dumpDir, "mcp-config-mode")) +
+		`; elif [ "$prev" = --system-prompt-file ] || [ "$prev" = --append-system-prompt-file ]; then cat "$a" > ` + q(filepath.Join(dumpDir, "system-prompt")) +
+		`; ls -l "$a" | cut -c1-10 > ` + q(filepath.Join(dumpDir, "system-prompt-mode")) + `; fi; prev=$a; done` + "\n")
 	b.WriteString("pwd > " + q(filepath.Join(dumpDir, "cwd")) + "\n")
-	b.WriteString("cat > " + q(filepath.Join(dumpDir, "stdin")) + "\n")
-	b.WriteString("if grep -q " + SlowPrompt + " " + q(filepath.Join(dumpDir, "stdin")) + "; then sleep 60; fi\n")
+	b.WriteString("in=$(cat); printf '%s' \"$in\" > " + q(filepath.Join(dumpDir, "stdin")) + "\n")
+	b.WriteString(`case "$in" in *` + SlowPrompt + `*) sleep 60;; esac` + "\n")
 	b.WriteString("echo " + q(StderrCanary+" raw provider error text") + " >&2\n")
 	for _, l := range lines {
 		b.WriteString("printf '%s\\n' " + q(l) + "\n")
@@ -298,8 +300,8 @@ func FakeCodex(dumpDir string) []byte {
 	b.WriteString("env > " + q(filepath.Join(dumpDir, "env")) + "\n")
 	b.WriteString(`for a in "$@"; do printf '[%s]\n' "$a"; done > ` + q(filepath.Join(dumpDir, "args")) + "\n")
 	b.WriteString("pwd > " + q(filepath.Join(dumpDir, "cwd")) + "\n")
-	b.WriteString("cat > " + q(filepath.Join(dumpDir, "stdin")) + "\n")
-	b.WriteString("if grep -q " + SlowPrompt + " " + q(filepath.Join(dumpDir, "stdin")) + "; then sleep 60; fi\n")
+	b.WriteString("in=$(cat); printf '%s' \"$in\" > " + q(filepath.Join(dumpDir, "stdin")) + "\n")
+	b.WriteString(`case "$in" in *` + SlowPrompt + `*) sleep 60;; esac` + "\n")
 	b.WriteString("echo " + q(StderrCanary+" raw provider error text") + " >&2\n")
 	for _, l := range lines {
 		b.WriteString("printf '%s\\n' " + q(l) + "\n")

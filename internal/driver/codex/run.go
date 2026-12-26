@@ -18,10 +18,6 @@ import (
 // ModelRe is what a model id may look like. It starts with a letter so it can never be read as a flag.
 var ModelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:\[\]-]{0,99}$`)
 
-// MaxOutputTokensCap bounds the ticket's maxOutputTokens. Codex has no setting that caps a turn's output, so the
-// value is only checked, not enforced.
-const MaxOutputTokensCap = 128000
-
 // runArgs: non-interactive exec with JSONL events, the prompt read from stdin ("-"), and nothing that could act on
 // this computer or be saved. --strict-config makes an unknown key (a setting a new pin dropped) fail the run.
 // The launch profile's settings come as -c flags too, except the prompt text, which is only in config.toml.
@@ -54,7 +50,7 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	if !ModelRe.MatchString(t.Model) {
 		return fail(protocol.ClassPolicy, "model_invalid")
 	}
-	if t.MaxOutputTokens <= 0 || t.MaxOutputTokens > MaxOutputTokensCap {
+	if t.MaxOutputTokens <= 0 {
 		return fail(protocol.ClassPolicy, "max_output_tokens_invalid")
 	}
 	// Held until Codex exits (deferred), so no status, sign-in or sign-out rewrites this turn's prompt or config.
@@ -63,9 +59,21 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 		// The helper sends a credential exactly when the profile turns the firmary tool on.
 		return fail(protocol.ClassPolicy, string(launch.ReasonFirmaryInvalid))
 	}
-	m := d.profileLock(p)
-	m.Lock()
-	defer m.Unlock()
+	ctxErr := func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fail(protocol.ClassTransient, "turn_timeout")
+		}
+		return fail(protocol.ClassFatal, "cancelled")
+	}
+	if already, _ := ctx.Value(lockedProfileKey{dir: p.Dir}).(bool); !already {
+		unlock, err := d.acquireProfile(ctx, p)
+		if err != nil {
+			return ctxErr()
+		}
+		defer unlock()
+	} else if ctx.Err() != nil {
+		return ctxErr()
+	}
 	if err := d.prepare(p, t.Launch, t.Firmary); err != nil {
 		return fail(protocol.ClassFatal, "profile_unavailable")
 	}

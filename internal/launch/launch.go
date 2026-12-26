@@ -19,7 +19,6 @@ import (
 	"io"
 	"slices"
 	"strconv"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/Firmary/bridge/internal/protocol"
@@ -27,12 +26,6 @@ import (
 
 // Schema is the only profile schema version this build parses.
 const Schema = 1
-
-// Limits, the same as the contract's.
-const (
-	MaxSystemPrompt = 32_768 // UTF-16 code units, as the server counts them
-	MaxTurns        = 10
-)
 
 // Tool names in the Link's catalog. Each driver maps every entry to its own fixed flags or config keys.
 //   - ToolWebSearch is provider-hosted web search, which runs on Anthropic's or OpenAI's servers, never on this
@@ -82,7 +75,7 @@ type Profile struct {
 	Effort string
 	// Tools are catalog names, each at most once; empty means no tools at all.
 	Tools []string
-	// MaxTurns bounds the agent loop when a tool is on (1..MaxTurns); 0 means absent. Ignored with no tools.
+	// MaxTurns bounds the agent loop when a tool is on (>= 1); 0 means absent. Ignored with no tools.
 	MaxTurns   int
 	ClaudeCode ClaudeCode
 	Codex      Codex
@@ -252,14 +245,14 @@ func Parse(raw string) (Profile, error) {
 		case "schema":
 		case "systemPrompt":
 			p.SystemPrompt, ok = str(v)
-			ok = ok && p.SystemPrompt != "" && len(utf16.Encode([]rune(p.SystemPrompt))) <= MaxSystemPrompt
+			ok = ok && p.SystemPrompt != ""
 		case "effort":
 			p.Effort, ok = oneOf(v, Efforts)
 		case "tools":
 			ok = parseTools(v, &p)
 		case "maxTurns":
 			p.MaxTurns, ok = integer(v)
-			ok = ok && p.MaxTurns >= 1 && p.MaxTurns <= MaxTurns
+			ok = ok && p.MaxTurns >= 1
 		case "claudeCode":
 			ok = parseClaudeCode(v, &p.ClaudeCode)
 		case "codex":

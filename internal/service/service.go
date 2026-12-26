@@ -39,12 +39,6 @@ type Status struct {
 	Detail    string
 }
 
-// Memory limits of the systemd unit. The Link itself is small; a turn runs Claude Code or Codex under it.
-const (
-	MemoryHigh = "1536M"
-	MemoryMax  = "2G"
-)
-
 func quoteSystemd(s string) string {
 	if !strings.ContainsAny(s, " \t\"'\\") {
 		return s
@@ -78,12 +72,12 @@ func SystemdUnit(c Config) string {
 	for _, a := range c.args() {
 		exec += " " + quoteSystemd(a)
 	}
-	fmt.Fprintf(&b, "[Unit]\nDescription=%s (connects your own Claude or ChatGPT plan to Firmary)\n", brand.Name)
+	fmt.Fprintf(&b, "[Unit]\nDescription=%s (connects your own Claude, ChatGPT or Google plan to Firmary)\n", brand.Name)
 	b.WriteString("Documentation=https://github.com/Firmary/bridge\nAfter=network-online.target\nWants=network-online.target\n\n")
 	b.WriteString("[Service]\nType=simple\n")
 	fmt.Fprintf(&b, "ExecStart=%s\n", exec)
 	b.WriteString("Restart=always\nRestartSec=5\n")
-	fmt.Fprintf(&b, "MemoryHigh=%s\nMemoryMax=%s\nTasksMax=512\nNoNewPrivileges=yes\n", MemoryHigh, MemoryMax)
+	b.WriteString("NoNewPrivileges=yes\n")
 	if c.Root {
 		fmt.Fprintf(&b, "Environment=HOME=%s\n", quoteSystemd(c.Home))
 	}
@@ -121,9 +115,6 @@ func run(cmd *exec.Cmd) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
 		return fmt.Errorf("%s: %v %s", strings.Join(cmd.Args, " "), err, msg)
 	}
 	return nil
@@ -317,4 +308,69 @@ func querySystemd(c Config) Status {
 	st.Detail = strings.TrimSpace(string(out))
 	st.Running = st.Detail == "active"
 	return st
+}
+
+// legacySystemdLimits is the exact three-line cgroup block older versions of SystemdUnit wrote.
+const (
+	bridgeUnitDoc       = "Documentation=https://github.com/Firmary/bridge\n"
+	legacySystemdLimits = "MemoryHigh=1536M\nMemoryMax=2G\nTasksMax=512\n"
+)
+
+// MigrateSystemd drops the legacy memory and task limits from a systemd unit Bridge itself installed, leaving
+// everything else (and any customised unit) untouched. It reloads systemd and lifts the live service's runtime
+// limits without restarting the running process, so a silent update stays connected and doesn't trip update
+// rollback.
+func MigrateSystemd(c Config) error {
+	if runtime.GOOS != "linux" || !systemdBooted() {
+		return nil
+	}
+	changed, err := migrateSystemdUnit(unitPath(c))
+	if err != nil || !changed {
+		return err
+	}
+	_ = run(systemctl(c, "daemon-reload"))
+	if querySystemd(c).Running {
+		_ = run(systemctl(c, "set-property", "--runtime", UnitName, "MemoryHigh=infinity", "MemoryMax=infinity", "TasksMax=infinity"))
+	}
+	return nil
+}
+
+func migrateSystemdUnit(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, nil
+	}
+	text := string(b)
+	if !strings.Contains(text, bridgeUnitDoc) || !strings.Contains(text, legacySystemdLimits) {
+		return false, nil
+	}
+	updated := strings.Replace(text, legacySystemdLimits, "", 1)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+UnitName+".*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	if err := os.Chmod(tmpPath, fi.Mode().Perm()); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if _, err := tmp.WriteString(updated); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	return true, nil
 }

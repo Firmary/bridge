@@ -52,25 +52,58 @@ type Driver struct {
 	binary   string
 	accounts map[string]accountEntry // by profile directory; see account
 
-	// locks holds one mutex per profile directory. A turn holds its profile's from writing its prompt and config
-	// until Codex exits, so nothing rewrites them under it (see prepareIdle).
+	// locks holds one capacity-1 semaphore per profile directory. A turn holds its profile's from writing its prompt
+	// and config until Codex exits, so nothing rewrites them under it (see prepareIdle), while queued turns still
+	// stop immediately if their context is cancelled.
 	locksMu sync.Mutex
-	locks   map[string]*sync.Mutex
+	locks   map[string]chan struct{}
 }
 
-// profileLock returns the mutex of profile p.
-func (d *Driver) profileLock(p driver.Profile) *sync.Mutex {
+// lockedProfileKey marks a context that already holds profileLock(p) via WithProfileLock.
+type lockedProfileKey struct{ dir string }
+
+// profileLock returns the capacity-1 semaphore of profile p.
+func (d *Driver) profileLock(p driver.Profile) chan struct{} {
 	d.locksMu.Lock()
 	defer d.locksMu.Unlock()
 	if d.locks == nil {
-		d.locks = map[string]*sync.Mutex{}
+		d.locks = map[string]chan struct{}{}
 	}
-	m, ok := d.locks[p.Dir]
+	sem, ok := d.locks[p.Dir]
 	if !ok {
-		m = &sync.Mutex{}
-		d.locks[p.Dir] = m
+		sem = make(chan struct{}, 1)
+		d.locks[p.Dir] = sem
 	}
-	return m
+	return sem
+}
+
+// acquireProfile takes profile p's semaphore or returns ctx's error if ctx ends first.
+func (d *Driver) acquireProfile(ctx context.Context, p driver.Profile) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sem := d.profileLock(p)
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-sem
+		return nil, err
+	}
+	return func() { <-sem }, nil
+}
+
+// WithProfileLock runs fn while holding profile p's exclusive lock so a turn's account check and its Codex run
+// execute under the same lock that SignIn and SignOut hold.
+func (d *Driver) WithProfileLock(ctx context.Context, p driver.Profile, fn func(context.Context) error) error {
+	unlock, err := d.acquireProfile(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn(context.WithValue(ctx, lockedProfileKey{dir: p.Dir}, true))
 }
 
 // Option configures a Driver. Options exist for tests; production uses the defaults.
@@ -278,11 +311,13 @@ func makeDirs(p driver.Profile) error {
 // them would replace or drop the firm's prompt (review F1). They already carry the fixed settings, which these
 // commands also get as -c flags. It never waits for a turn, so hello and status don't stall behind one.
 func (d *Driver) prepareIdle(p driver.Profile) error {
-	m := d.profileLock(p)
-	if !m.TryLock() {
+	sem := d.profileLock(p)
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	default:
 		return makeDirs(p)
 	}
-	defer m.Unlock()
 	return d.prepare(p, launch.Profile{}, nil)
 }
 
@@ -575,11 +610,19 @@ func (d *Driver) SignIn(ctx context.Context, p driver.Profile, kind string, ui d
 	default:
 		return &driver.Failure{Class: protocol.ClassPolicy, Pattern: "signin_kind_invalid"}
 	}
-	if err := d.prepareIdle(p); err != nil {
-		return &driver.Failure{Class: protocol.ClassFatal, Pattern: "profile_unavailable"}
-	}
 	ctx, cancel := context.WithTimeout(ctx, SignInTimeout)
 	defer cancel()
+	unlock, err := d.acquireProfile(ctx, p)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &driver.Failure{Class: protocol.ClassTransient, Pattern: "signin_timeout"}
+		}
+		return &driver.Failure{Class: protocol.ClassFatal, Pattern: "cancelled"}
+	}
+	defer unlock()
+	if err := d.prepare(p, launch.Profile{}, nil); err != nil {
+		return &driver.Failure{Class: protocol.ClassFatal, Pattern: "profile_unavailable"}
+	}
 	cmd := d.command(ctx, bin, p, d.withConfig(p, args...)...)
 	if kind == driver.SignInBrowser {
 		// Codex opens the person's browser itself.
@@ -617,11 +660,16 @@ func (d *Driver) SignOut(ctx context.Context, p driver.Profile) error {
 	if bin == "" {
 		return errors.New("provider not installed")
 	}
-	if err := d.prepareIdle(p); err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	unlock, err := d.acquireProfile(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := d.prepare(p, launch.Profile{}, nil); err != nil {
+		return err
+	}
 	d.forgetAccount(p)
 	cmd := d.command(ctx, bin, p, d.withConfig(p, "logout")...)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard

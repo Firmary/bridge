@@ -456,3 +456,27 @@ func TestAgentMessagesAreParagraphs(t *testing.T) {
 		t.Fatalf("text %q", got)
 	}
 }
+
+// TestQueuedTurnCancelsWhileWaitingForProfile: a second Codex turn on the same profile waiting for an earlier turn's
+// profile lock stops immediately with turn_timeout when its context ends, without waiting for the first turn.
+func TestQueuedTurnCancelsWhileWaitingForProfile(t *testing.T) {
+	d, _ := installFake(t, []string{"PATH=/usr/bin:/bin"})
+	prof := driver.Profile{UserID: "u1", Dir: filepath.Join(t.TempDir(), "u1")}
+	// Hold the profile lock as a running turn would.
+	sem := d.profileLock(prof)
+	sem <- struct{}{}
+	defer func() { <-sem }()
+
+	tctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var last protocol.StreamEvent
+	start := time.Now()
+	err := d.Run(tctx, prof, driver.Turn{ID: "t2", Model: "gpt-5.5", Prompt: "hi", MaxOutputTokens: 100}, func(e protocol.StreamEvent) { last = e })
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("queued turn waited %v after timeout", d)
+	}
+	var f *driver.Failure
+	if !errors.As(err, &f) || f.Pattern != "turn_timeout" || last.Pattern != "turn_timeout" {
+		t.Fatalf("got %v %+v, want turn_timeout", err, last)
+	}
+}

@@ -261,17 +261,21 @@ func (d *Driver) forget(p driver.Profile) {
 
 // remember keeps st as profile p's status, asked of agy under version while the generation was gen.
 func (d *Driver) remember(p driver.Profile, gen uint64, version string, st driver.ProviderStatus) {
-	d.keep(p, gen, cachedStatus{version: version, st: st, ttl: StatusTTL})
+	d.keep(p, gen, cachedStatus{version: version, st: st, ttl: StatusTTL}, false)
 }
 
 // rememberFailure keeps a failed status check, so agy isn't asked again at once (terms checklist T11). A suspension
-// is kept as long as a status: nothing asks Google about a suspended account more often (T8).
+// is kept as long as a status: nothing asks Google about a suspended account more often (T8), and caching it advances
+// the profile's generation so an overlapping turn that captured an earlier generation cannot overwrite it with stale
+// signed-in status.
 func (d *Driver) rememberFailure(p driver.Profile, gen uint64, version string, err error) {
 	ttl := StatusRetry
+	advance := false
 	if f, ok := err.(*driver.Failure); ok && f.Class == protocol.ClassAuth {
 		ttl = StatusTTL
+		advance = f.Pattern == "account_suspended"
 	}
-	d.keep(p, gen, cachedStatus{version: version, st: failedStatus(p, version, err), err: err, ttl: ttl})
+	d.keep(p, gen, cachedStatus{version: version, st: failedStatus(p, version, err), err: err, ttl: ttl}, advance)
 }
 
 // failedStatus is the status a failed check reports. A suspended account keeps its Google account, so Firmary knows
@@ -284,7 +288,7 @@ func failedStatus(p driver.Profile, version string, err error) driver.ProviderSt
 	return st
 }
 
-func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus) {
+func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus, advance bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.gen[p.Dir]+d.epoch != gen {
@@ -295,6 +299,12 @@ func (d *Driver) keep(p driver.Profile, gen uint64, c cachedStatus) {
 	}
 	c.at = d.now()
 	d.status[p.Dir] = c
+	if advance {
+		if d.gen == nil {
+			d.gen = map[string]uint64{}
+		}
+		d.gen[p.Dir]++
+	}
 }
 
 // Status reports the profile's sign-in as agy itself reports it: an ACP session/new, which agy answers with
