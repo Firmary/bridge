@@ -203,7 +203,8 @@ from a private config file the turn deletes), a cleaned environment, and Firmary
   start the Link goes back to the previous version. New provider pins move the pinned Claude Code and Codex the same
   way. Nobody sees anything unless something fails.
 - **Always on.** `firmary-link service install|uninstall|status`: a systemd unit (user-level when not root, with
-  restart), a launchd agent on macOS, a logon task on Windows. On Linux without a running systemd
+  restart; on update, existing units installed by Bridge automatically drop the old `MemoryHigh`/`MemoryMax`/`TasksMax`
+  limits, or run `firmary-link service install` again to refresh a custom/root unit), a launchd agent on macOS, a logon task on Windows. On Linux without a running systemd
   (a container, WSL, a small VPS image, or a user without a systemd session) it is a background process instead: a
   small supervisor (`firmary-link supervise DIR`), detached from the terminal, runs the Link and starts it again
   whenever it stops, and an `@reboot` crontab line starts it when the server restarts if cron runs there (if not,

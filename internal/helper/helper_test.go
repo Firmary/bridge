@@ -750,6 +750,31 @@ func TestCodexTurnThroughLink(t *testing.T) {
 	if evs := terminal(t, g.r, c.TicketID); len(evs) != 1 || evs[0].Pattern != "adapter_disabled" {
 		t.Fatalf("got %+v, want adapter_disabled", evs)
 	}
+	paused = false
+
+	// A queued Codex turn waits for the profile lock before checking the account, so a sign-out or account change
+	// before it runs is caught rather than running under an unchecked login.
+	released := make(chan struct{})
+	locked := make(chan struct{})
+	go func() {
+		_ = cdrv.WithProfileLock(context.Background(), prof, func(context.Context) error {
+			close(locked)
+			<-released
+			return nil
+		})
+	}()
+	<-locked
+	queued := codexClaims()
+	if err := g.r.SendTurn(queued, "", testkit.PromptCanary); err != nil {
+		t.Fatal(err)
+	}
+	// Release the lock, then immediately sign out while the queued turn is about to run — or sign out under the lock
+	// by removing auth.json before releasing to simulate a different account landing before the turn acquires the lock.
+	os.Remove(filepath.Join(prof.Dir, "home", "auth.json"))
+	close(released)
+	if evs := terminal(t, g.r, queued.TicketID); len(evs) != 1 || evs[0].Pattern != "not_signed_in" {
+		t.Fatalf("queued turn after account change: got %+v, want not_signed_in", evs)
+	}
 }
 
 // geminiStub stands in for the Antigravity driver: signed in, with the models agy offers.

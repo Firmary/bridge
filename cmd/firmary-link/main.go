@@ -362,6 +362,9 @@ func runTerminal(args []string, pairOnly bool) error {
 	defer stop()
 	out.Banner(version, runtime.GOOS, runtime.GOARCH)
 	if !pairOnly {
+		if c.env == "prod" {
+			_ = service.MigrateSystemd(c.service("run"))
+		}
 		for _, p := range agent.Providers {
 			if err := a.Ensure(ctx, p.ID); err != nil {
 				(&console.Printer{W: os.Stderr}).ProviderFailed(p.App, err)

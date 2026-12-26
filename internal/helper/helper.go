@@ -428,6 +428,13 @@ func (h *Helper) checkProvider(ctx context.Context, rec pairing.Record, d driver
 	return "", ""
 }
 
+// profileLocker is implemented by drivers (Codex) that serialize turns and sign-ins per profile. Holding the
+// profile lock across checkProvider and Run prevents a sign-in from changing the account between the organisation
+// check and the provider process starting.
+type profileLocker interface {
+	WithProfileLock(ctx context.Context, p driver.Profile, fn func(context.Context) error) error
+}
+
 // HandleTurn checks and runs one turn. It always emits exactly one terminal event.
 func (h *Helper) HandleTurn(ctx context.Context, rec pairing.Record, t protocol.Turn, emit func(protocol.StreamEvent)) {
 	started := time.Now()
@@ -477,46 +484,65 @@ func (h *Helper) HandleTurn(ctx context.Context, rec pairing.Record, t protocol.
 		free()
 		cancel()
 	}()
-	if class, reason := h.checkProvider(rctx, rec, drv, c); reason != "" {
-		free()
-		reject(c, class, reason)
-		return
-	}
 
-	h.Log.Log(logx.TurnStart, logx.Fields{TicketID: c.TicketID, Provider: provider, Model: c.Model, Version: c.Pin})
-	var done logx.Fields
-	var windows []logx.Window
-	err := drv.Run(rctx, h.Profile(rec, drv), driver.Turn{
-		ID: c.TicketID, Model: c.Model, Context: t.Context, Prompt: t.Prompt, MaxOutputTokens: c.MaxOutputTokens, Launch: lp,
-		Firmary: fm,
-	}, func(e protocol.StreamEvent) {
-		switch e.T {
-		case protocol.EvUsage:
-			windows = windows[:0]
-			for _, w := range e.Windows {
-				windows = append(windows, logx.Window{Name: w.Window, UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt})
-			}
-		case protocol.EvLimit:
-			h.Log.Log(logx.ProviderLimitHit, logx.Fields{TicketID: c.TicketID, Provider: provider})
-		case protocol.EvDone:
-			if e.Tokens != nil {
-				done.InputTokens, done.OutputTokens = e.Tokens.Input, e.Tokens.Output
-			}
-		}
-		if e.T == protocol.EvDone || e.T == protocol.EvError {
+	prof := h.Profile(rec, drv)
+	runTurn := func(tctx context.Context) {
+		if class, reason := h.checkProvider(tctx, rec, drv, c); reason != "" {
 			free()
+			reject(c, class, reason)
+			return
 		}
-		emit(e)
-	})
-	f := logx.Fields{TicketID: c.TicketID, Provider: provider, Model: c.Model, DurationMs: time.Since(started).Milliseconds(),
-		InputTokens: done.InputTokens, OutputTokens: done.OutputTokens, Windows: windows}
-	if err != nil {
-		f.ErrorClass, f.Pattern = protocol.ClassFatal, "internal"
-		if fail, ok := err.(*driver.Failure); ok {
-			f.ErrorClass, f.Pattern = fail.Class, fail.Pattern
+
+		h.Log.Log(logx.TurnStart, logx.Fields{TicketID: c.TicketID, Provider: provider, Model: c.Model, Version: c.Pin})
+		var done logx.Fields
+		var windows []logx.Window
+		err := drv.Run(tctx, prof, driver.Turn{
+			ID: c.TicketID, Model: c.Model, Context: t.Context, Prompt: t.Prompt, MaxOutputTokens: c.MaxOutputTokens, Launch: lp,
+			Firmary: fm,
+		}, func(e protocol.StreamEvent) {
+			switch e.T {
+			case protocol.EvUsage:
+				windows = windows[:0]
+				for _, w := range e.Windows {
+					windows = append(windows, logx.Window{Name: w.Window, UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt})
+				}
+			case protocol.EvLimit:
+				h.Log.Log(logx.ProviderLimitHit, logx.Fields{TicketID: c.TicketID, Provider: provider})
+			case protocol.EvDone:
+				if e.Tokens != nil {
+					done.InputTokens, done.OutputTokens = e.Tokens.Input, e.Tokens.Output
+				}
+			}
+			if e.T == protocol.EvDone || e.T == protocol.EvError {
+				free()
+			}
+			emit(e)
+		})
+		f := logx.Fields{TicketID: c.TicketID, Provider: provider, Model: c.Model, DurationMs: time.Since(started).Milliseconds(),
+			InputTokens: done.InputTokens, OutputTokens: done.OutputTokens, Windows: windows}
+		if err != nil {
+			f.ErrorClass, f.Pattern = protocol.ClassFatal, "internal"
+			if fail, ok := err.(*driver.Failure); ok {
+				f.ErrorClass, f.Pattern = fail.Class, fail.Pattern
+			}
+			h.Log.Log(logx.TurnError, f)
+			return
 		}
-		h.Log.Log(logx.TurnError, f)
+		h.Log.Log(logx.TurnDone, f)
+	}
+	if locker, ok := drv.(profileLocker); ok {
+		if err := locker.WithProfileLock(rctx, prof, func(lctx context.Context) error {
+			runTurn(lctx)
+			return nil
+		}); err != nil {
+			free()
+			if errors.Is(err, context.DeadlineExceeded) {
+				reject(c, protocol.ClassTransient, "turn_timeout")
+			} else {
+				reject(c, protocol.ClassFatal, "cancelled")
+			}
+		}
 		return
 	}
-	h.Log.Log(logx.TurnDone, f)
+	runTurn(rctx)
 }

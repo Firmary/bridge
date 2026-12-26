@@ -309,3 +309,68 @@ func querySystemd(c Config) Status {
 	st.Running = st.Detail == "active"
 	return st
 }
+
+// legacySystemdLimits is the exact three-line cgroup block older versions of SystemdUnit wrote.
+const (
+	bridgeUnitDoc       = "Documentation=https://github.com/Firmary/bridge\n"
+	legacySystemdLimits = "MemoryHigh=1536M\nMemoryMax=2G\nTasksMax=512\n"
+)
+
+// MigrateSystemd drops the legacy memory and task limits from a systemd unit Bridge itself installed, leaving
+// everything else (and any customised unit) untouched. It reloads systemd and lifts the live service's runtime
+// limits without restarting the running process, so a silent update stays connected and doesn't trip update
+// rollback.
+func MigrateSystemd(c Config) error {
+	if runtime.GOOS != "linux" || !systemdBooted() {
+		return nil
+	}
+	changed, err := migrateSystemdUnit(unitPath(c))
+	if err != nil || !changed {
+		return err
+	}
+	_ = run(systemctl(c, "daemon-reload"))
+	if querySystemd(c).Running {
+		_ = run(systemctl(c, "set-property", "--runtime", UnitName, "MemoryHigh=infinity", "MemoryMax=infinity", "TasksMax=infinity"))
+	}
+	return nil
+}
+
+func migrateSystemdUnit(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, nil
+	}
+	text := string(b)
+	if !strings.Contains(text, bridgeUnitDoc) || !strings.Contains(text, legacySystemdLimits) {
+		return false, nil
+	}
+	updated := strings.Replace(text, legacySystemdLimits, "", 1)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+UnitName+".*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	if err := os.Chmod(tmpPath, fi.Mode().Perm()); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if _, err := tmp.WriteString(updated); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	return true, nil
+}

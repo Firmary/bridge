@@ -326,3 +326,70 @@ func TestRunWithFirmaryTools(t *testing.T) {
 		}
 	}
 }
+
+// TestFailedFileCleanupRetriesOnDeferAndNextTurn: when removing a turn's private MCP or prompt file fails, the path
+// stays recorded so deferred cleanup retries immediately and, if that still fails, the next turn retries removing
+// only those failed paths without touching live turns' files.
+func TestFailedFileCleanupRetriesOnDeferAndNextTurn(t *testing.T) {
+	dump := t.TempDir()
+	rel := testkit.NewRelease(t, "2.1.304", testPlatform, testkit.FakeClaude(dump))
+	d, err := New(t.TempDir(), WithRelease(rel.URL, rel.Keyring, nil), WithPlatform(testPlatform))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Ensure(context.Background(), driver.Pin{Version: "2.1.304", SHA256: map[string]string{testPlatform: rel.SHA256}}); err != nil {
+		t.Fatal(err)
+	}
+	prof := driver.Profile{UserID: "u1", Dir: filepath.Join(t.TempDir(), "u1")}
+	l, err := launch.Parse(`{"schema":1,"tools":["firmary"],"maxTurns":4}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := &launch.Firmary{URL: "https://firmary.app/api/mcp", AccessToken: testkit.FirmaryToken}
+
+	// Fail the first remove attempt for the MCP file; deferred cleanup must retry and delete it before Run returns.
+	attempts := map[string]int{}
+	d.remove = func(path string) error {
+		attempts[path]++
+		if strings.Contains(filepath.Base(path), ".firmary-mcp-") && attempts[path] == 1 {
+			return errors.New("busy")
+		}
+		return os.Remove(path)
+	}
+	if err := d.Run(context.Background(), prof, driver.Turn{ID: "t1", Model: "claude-sonnet-4-5", Prompt: testkit.PromptCanary,
+		MaxOutputTokens: 1000, Launch: l, Firmary: cred}, func(protocol.StreamEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(prof.Dir, ".firmary-*")); len(m) != 0 {
+		t.Fatalf("deferred retry did not remove files: %v", m)
+	}
+
+	// Fail every remove during turn 2 so both private files survive Run, then recover and confirm turn 3 cleans them
+	// up without deleting an unrelated live file.
+	d.remove = func(string) error { return errors.New("busy") }
+	if err := d.Run(context.Background(), prof, driver.Turn{ID: "t2", Model: "claude-sonnet-4-5", Prompt: testkit.PromptCanary,
+		MaxOutputTokens: 1000, Launch: l, Firmary: cred}, func(protocol.StreamEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	leftover, _ := filepath.Glob(filepath.Join(prof.Dir, ".firmary-*"))
+	if len(leftover) != 2 {
+		t.Fatalf("expected 2 leftover private files after failed removal, got %v", leftover)
+	}
+	liveFile := filepath.Join(prof.Dir, ".firmary-mcp-other-live.json")
+	if err := os.WriteFile(liveFile, []byte("live"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.remove = os.Remove
+	if err := d.Run(context.Background(), prof, driver.Turn{ID: "t3", Model: "claude-sonnet-4-5", Prompt: testkit.PromptCanary,
+		MaxOutputTokens: 1000, Launch: l, Firmary: cred}, func(protocol.StreamEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range leftover {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("failed cleanup path %s was not retried by next turn: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(liveFile); err != nil {
+		t.Errorf("unrelated live file was removed by pending retry: %v", err)
+	}
+}

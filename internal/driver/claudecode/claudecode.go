@@ -38,14 +38,18 @@ type Driver struct {
 	// extraEnv is set only by in-package tests (to point a real binary at a recording stub API).
 	extraEnv    map[string]string
 	managedDirs []string
+	// remove overrides os.Remove in tests.
+	remove func(string) error
 
 	mu      sync.Mutex
 	version string
 	binary  string
 
-	// cleanMu serializes the one-time sweep of stale per-turn files left by a crashed earlier process, per profile.
+	// cleanMu guards the one-time startup sweep (cleaned) and paths whose removal failed on an earlier turn
+	// (pending) so the next turn retries removing only those specific files without touching live turns' files.
 	cleanMu sync.Mutex
 	cleaned map[string]bool
+	pending map[string]map[string]struct{}
 }
 
 // Option configures a Driver. Options exist for tests; production uses the defaults.
@@ -104,7 +108,7 @@ func WithEnviron(f func() []string) Option { return func(d *Driver) { d.environ 
 
 // New returns a driver that installs into root (for example <data>/providers/claude-code).
 func New(root string, opts ...Option) (*Driver, error) {
-	d := &Driver{root: root, baseURL: ReleaseBaseURL, platform: Platform(), environ: os.Environ,
+	d := &Driver{root: root, baseURL: ReleaseBaseURL, platform: Platform(), environ: os.Environ, remove: os.Remove,
 		http: &http.Client{Timeout: 30 * time.Minute}, managedDirs: ManagedDirs()}
 	for _, o := range opts {
 		o(d)

@@ -65,17 +65,13 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 		}
 		return fail(protocol.ClassFatal, "cancelled")
 	}
-	if ctx.Err() != nil {
-		return ctxErr()
-	}
-	sem := d.profileLock(p)
-	select {
-	case sem <- struct{}{}:
-	case <-ctx.Done():
-		return ctxErr()
-	}
-	defer func() { <-sem }()
-	if ctx.Err() != nil {
+	if already, _ := ctx.Value(lockedProfileKey{dir: p.Dir}).(bool); !already {
+		unlock, err := d.acquireProfile(ctx, p)
+		if err != nil {
+			return ctxErr()
+		}
+		defer unlock()
+	} else if ctx.Err() != nil {
 		return ctxErr()
 	}
 	if err := d.prepare(p, t.Launch, t.Firmary); err != nil {

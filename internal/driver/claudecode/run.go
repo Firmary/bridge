@@ -91,8 +91,41 @@ func runArgs(promptPath, mcpPath, model string, l launch.Profile) []string {
 	return append(args, systemPromptArgs(promptPath, l)...)
 }
 
+// removeFile removes path using d.remove (default os.Remove).
+func (d *Driver) removeFile(path string) error {
+	if d.remove != nil {
+		return d.remove(path)
+	}
+	return os.Remove(path)
+}
+
+// removeTurnFile deletes a private per-turn file. On failure it records path in d.pending[dir] so the deferred
+// cleanup and later turns retry removing that exact file without sweeping live turns' files.
+func (d *Driver) removeTurnFile(dir, path string) bool {
+	err := d.removeFile(path)
+	d.cleanMu.Lock()
+	defer d.cleanMu.Unlock()
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		if set := d.pending[dir]; set != nil {
+			delete(set, path)
+			if len(set) == 0 {
+				delete(d.pending, dir)
+			}
+		}
+		return true
+	}
+	if d.pending == nil {
+		d.pending = map[string]map[string]struct{}{}
+	}
+	if d.pending[dir] == nil {
+		d.pending[dir] = map[string]struct{}{}
+	}
+	d.pending[dir][path] = struct{}{}
+	return false
+}
+
 // writeTempFile creates a private (0600) per-turn file in dir holding b and returns its path.
-func writeTempFile(dir, pattern string, b []byte) (string, error) {
+func (d *Driver) writeTempFile(dir, pattern string, b []byte) (string, error) {
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return "", err
@@ -100,16 +133,16 @@ func writeTempFile(dir, pattern string, b []byte) (string, error) {
 	path := tmp.Name()
 	if err := os.Chmod(path, 0o600); err != nil {
 		tmp.Close()
-		_ = os.Remove(path)
+		d.removeTurnFile(dir, path)
 		return "", err
 	}
 	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
-		_ = os.Remove(path)
+		d.removeTurnFile(dir, path)
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(path)
+		d.removeTurnFile(dir, path)
 		return "", err
 	}
 	return path, nil
@@ -128,14 +161,14 @@ type mcpServer struct {
 
 // writeMCPConfig writes a private per-turn MCP config (0600). The token goes in this file only: never on the command
 // line, where other local users could read it, nor in the environment.
-func writeMCPConfig(p driver.Profile, f launch.Firmary) (string, error) {
+func (d *Driver) writeMCPConfig(p driver.Profile, f launch.Firmary) (string, error) {
 	b, err := json.Marshal(mcpConfig{MCPServers: map[string]mcpServer{firmaryServer: {
 		Type: "http", URL: f.URL, Headers: map[string]string{"Authorization": "Bearer " + f.AccessToken},
 	}}})
 	if err != nil {
 		return "", err
 	}
-	return writeTempFile(p.Dir, ".firmary-mcp-*.json", b)
+	return d.writeTempFile(p.Dir, ".firmary-mcp-*.json", b)
 }
 
 // systemPromptText is the turn's system prompt: the launch profile's, else Firmary's built-in default for the
@@ -150,8 +183,8 @@ func systemPromptText(l launch.Profile) string {
 // writeSystemPrompt writes the turn's resolved system prompt to a private per-turn file in the profile (0600). It
 // goes in a file, never on the command line: it holds firm and personal instructions, and other local users can read
 // the process list.
-func writeSystemPrompt(p driver.Profile, text string) (string, error) {
-	return writeTempFile(p.Dir, ".firmary-system-prompt-*.md", []byte(text))
+func (d *Driver) writeSystemPrompt(p driver.Profile, text string) (string, error) {
+	return d.writeTempFile(p.Dir, ".firmary-system-prompt-*.md", []byte(text))
 }
 
 // systemPromptArgs is the one place the Claude Code driver passes Firmary's system prompt. --system-prompt-file
@@ -172,13 +205,22 @@ func input(t driver.Turn) string {
 }
 
 // cleanStale removes leftover per-turn prompt and MCP config files from a crashed earlier process, once per profile
-// directory before any turn in this process writes its own files there.
+// directory before any turn in this process writes its own files there. On subsequent turns it retries removing any
+// specific paths whose cleanup failed on an earlier turn.
 func (d *Driver) cleanStale(p driver.Profile) error {
 	d.cleanMu.Lock()
-	defer d.cleanMu.Unlock()
 	if d.cleaned[p.Dir] {
+		var retry []string
+		for path := range d.pending[p.Dir] {
+			retry = append(retry, path)
+		}
+		d.cleanMu.Unlock()
+		for _, path := range retry {
+			d.removeTurnFile(p.Dir, path)
+		}
 		return nil
 	}
+	defer d.cleanMu.Unlock()
 	entries, err := os.ReadDir(p.Dir)
 	if err != nil {
 		return err
@@ -191,7 +233,7 @@ func (d *Driver) cleanStale(p driver.Profile) error {
 		if !isStale {
 			continue
 		}
-		if err := os.Remove(filepath.Join(p.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := d.removeFile(filepath.Join(p.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -205,15 +247,14 @@ func (d *Driver) cleanStale(p driver.Profile) error {
 // Run runs one turn with the pinned Claude Code under the profile.
 func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit func(protocol.StreamEvent)) error {
 	// removeFiles deletes this turn's private prompt and MCP config files once Claude Code no longer needs them,
-	// before the terminal event goes out.
+	// before the terminal event goes out. Any path whose removal fails is kept so the deferred cleanup and the next
+	// turn retry it.
 	var promptPath, mcpPath string
 	removeFiles := func() {
-		if mcpPath != "" {
-			_ = os.Remove(mcpPath)
+		if mcpPath != "" && d.removeTurnFile(p.Dir, mcpPath) {
 			mcpPath = ""
 		}
-		if promptPath != "" {
-			_ = os.Remove(promptPath)
+		if promptPath != "" && d.removeTurnFile(p.Dir, promptPath) {
 			promptPath = ""
 		}
 	}
@@ -243,12 +284,12 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 		return fail(protocol.ClassFatal, "profile_unavailable")
 	}
 	var err error
-	promptPath, err = writeSystemPrompt(p, systemPromptText(t.Launch))
+	promptPath, err = d.writeSystemPrompt(p, systemPromptText(t.Launch))
 	if err != nil {
 		return fail(protocol.ClassFatal, "profile_unavailable")
 	}
 	if t.Firmary != nil {
-		mcpPath, err = writeMCPConfig(p, *t.Firmary)
+		mcpPath, err = d.writeMCPConfig(p, *t.Firmary)
 		if err != nil {
 			return fail(protocol.ClassFatal, "profile_unavailable")
 		}

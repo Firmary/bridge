@@ -3,6 +3,7 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -513,5 +514,42 @@ func TestSignInNamingNoAccountDropsTheOldOne(t *testing.T) {
 	}
 	if st, err := d.Status(context.Background(), p); err != nil || !st.SignedIn || st.AccountEmail != "" {
 		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// TestOverlappingTurnDoesNotOverwriteSuspension: two overlapping turns capture the same generation. When one caches
+// account_suspended, the other finishing later with earlier session metadata must not overwrite the cached
+// suspension, while an explicit sign-in still refreshes the account state.
+func TestOverlappingTurnDoesNotOverwriteSuspension(t *testing.T) {
+	ctx := context.Background()
+	d, p, log := fake(t, "ok")
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return now }
+	if _, err := signIn(t, d, p, goodCode); err != nil {
+		t.Fatal(err)
+	}
+	gen1 := d.generation(p)
+	gen2 := d.generation(p)
+	// Turn 1 hits account_suspended and caches it.
+	d.rememberFailure(p, gen1, fakeVersion, &driver.Failure{Class: protocol.ClassAuth, Pattern: "account_suspended"})
+	// Turn 2 finishes later with pre-suspension session metadata from the same generation.
+	d.remember(p, gen2, fakeVersion, driver.ProviderStatus{
+		Installed: fakeVersion, SignedIn: true, AccountType: fakeTier, AccountEmail: fakeAccount,
+	})
+	askedBefore := len(log())
+	st, err := d.Status(ctx, p)
+	var f *driver.Failure
+	if !errors.As(err, &f) || f.Pattern != "account_suspended" || st.SignedIn || st.AccountEmail != fakeAccount {
+		t.Fatalf("status after overlapping turn = %+v, %v; want cached account_suspended", st, err)
+	}
+	if len(log()) != askedBefore {
+		t.Fatal("status probed agy instead of keeping the cached suspension")
+	}
+	// An explicit sign-in still clears the suspension and refreshes status.
+	if _, err := signIn(t, d, p, goodCode); err != nil {
+		t.Fatalf("explicit sign-in after suspension: %v", err)
+	}
+	if st, err := d.Status(ctx, p); err != nil || !st.SignedIn || st.AccountEmail != fakeAccount {
+		t.Fatalf("status after explicit sign-in = %+v, %v", st, err)
 	}
 }
