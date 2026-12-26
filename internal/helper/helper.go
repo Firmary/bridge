@@ -90,11 +90,8 @@ type statusCheck struct {
 	next *statusCheck
 }
 
-// MaxConcurrentTurns is one in this slice: one turn at a time across the provider apps.
-const MaxConcurrentTurns = 1
-
-// DefaultTurnTimeout ends a turn that hangs (for example a stalled provider connection), so it can't keep the
-// Link busy indefinitely.
+// DefaultTurnTimeout ends a turn that hangs (for example a stalled provider connection), so it can't leak a
+// provider process indefinitely.
 const DefaultTurnTimeout = 15 * time.Minute
 
 // Profile is the paired user's profile directory for a provider app. User ids are validated by the pairing record.
@@ -448,13 +445,13 @@ func (h *Helper) HandleTurn(ctx context.Context, rec pairing.Record, t protocol.
 	drv := p.Driver
 	provider = drv.ID()
 
-	// The slot is taken before the provider is asked anything, so a turn that will be refused as busy never touches
-	// the provider profile of the turn that is running.
+	// Register the turn before asking the provider, so a turn refused as busy while an update holds the Link never
+	// touches a provider profile.
 	h.mu.Lock()
 	if h.running == nil {
 		h.running = map[string]context.CancelFunc{}
 	}
-	if len(h.running) >= MaxConcurrentTurns || h.held {
+	if h.held {
 		h.mu.Unlock()
 		reject(c, protocol.ClassTransient, "busy")
 		return

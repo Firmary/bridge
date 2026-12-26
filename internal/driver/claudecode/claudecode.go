@@ -42,6 +42,10 @@ type Driver struct {
 	mu      sync.Mutex
 	version string
 	binary  string
+
+	// cleanMu serializes the one-time sweep of stale per-turn files left by a crashed earlier process, per profile.
+	cleanMu sync.Mutex
+	cleaned map[string]bool
 }
 
 // Option configures a Driver. Options exist for tests; production uses the defaults.

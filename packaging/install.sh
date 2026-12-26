@@ -6,8 +6,8 @@
 #
 # It downloads the latest release, checks it against checksums.txt, installs it, makes it start with the machine
 # and keep running after you log out (systemd where it runs, else a background process: Docker, WSL, small VPS
-# images), pairs it with that code (you confirm in Firmary) and leaves the next step, signing in to Claude or
-# ChatGPT, to Firmary. Without --code it asks for the code on a terminal.
+# images), pairs it with that code (you confirm in Firmary) and leaves the next step, signing in to Claude,
+# ChatGPT or Gemini, to Firmary. Without --code it asks for the code on a terminal.
 #
 # Options: --code ABCD-EFGH; --env dev for Firmary's dev environment; for local development also --env local,
 # --relay-url, --ticket-key-file (all passed to firmary-link).
@@ -152,7 +152,7 @@ main() {
 
   say ""
   if [ -n "$code" ] || [ "$interactive" -eq 1 ]; then
-    say "Next: go back to Firmary. It shows how to sign in to Claude or ChatGPT."
+    say "Next: go back to Firmary. It shows how to sign in to Claude, ChatGPT or Gemini."
   fi
   case "$service" in
     1)

@@ -27,9 +27,6 @@ import (
 // ModelRe is what a model id may look like. It starts with a letter so it can never be read as a flag.
 var ModelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:\[\]-]{0,99}$`)
 
-// MaxOutputTokensCap bounds the ticket's maxOutputTokens.
-const MaxOutputTokensCap = 128000
-
 // fixedArgs: print mode with streamed JSON and nothing that could act on this computer. No MCP servers but the one
 // --mcp-config names (only Firmary's own, written by this package; --strict-mcp-config ignores every other MCP
 // configuration), no settings files (user, project or local), no slash commands or skills, nothing saved to resume,
@@ -68,8 +65,9 @@ var efforts = map[string]string{"low": "low", "medium": "medium", "high": "high"
 
 // runArgs: the fixed flags, then the launch profile's knobs, each mapped to a flag and value from this package's own
 // tables. The only server string that reaches the command line is the model (from the ticket, checked by ModelRe);
-// max turns is a checked number, and the system prompt goes in a file whose path is passed.
-func runArgs(p driver.Profile, model string, l launch.Profile) []string {
+// max turns is a checked number, and the system prompt and MCP config go in private per-turn files whose paths are
+// passed.
+func runArgs(promptPath, mcpPath, model string, l launch.Profile) []string {
 	var tools, allowed []string
 	for _, name := range l.Tools {
 		tools = append(tools, toolNames[name]...)
@@ -78,31 +76,43 @@ func runArgs(p driver.Profile, model string, l launch.Profile) []string {
 	args := fixedArgs(model, strings.Join(tools, ","))
 	if l.HasTool(launch.ToolFirmary) {
 		// The file holds the turn's access token, so it is passed by path (0600, removed when the run ends).
-		args = append(args, "--mcp-config", mcpConfigFile(p))
+		args = append(args, "--mcp-config", mcpPath)
 	}
 	if len(allowed) > 0 {
 		// Under --permission-mode default nobody can approve a tool in -p, so a tool runs only if it is allowed here.
-		// A tool means an agent loop, so it is always bounded: by the profile's maxTurns, else by the ceiling.
-		turns := l.MaxTurns
-		if turns <= 0 {
-			turns = launch.MaxTurns
+		args = append(args, "--allowedTools", strings.Join(allowed, ","))
+		if l.MaxTurns > 0 {
+			args = append(args, "--max-turns", strconv.Itoa(l.MaxTurns))
 		}
-		args = append(args, "--allowedTools", strings.Join(allowed, ","), "--max-turns", strconv.Itoa(turns))
 	}
 	if e, ok := efforts[l.Effort]; ok {
 		args = append(args, "--effort", e)
 	}
-	return append(args, systemPromptArgs(p, l)...)
+	return append(args, systemPromptArgs(promptPath, l)...)
 }
 
-// systemPromptFile is where the turn's system prompt is written for --system-prompt-file.
-func systemPromptFile(p driver.Profile) string {
-	return filepath.Join(p.Dir, "firmary-system-prompt.md")
-}
-
-// mcpConfigFile is where the turn's MCP config for --mcp-config is written when the firmary tool is on.
-func mcpConfigFile(p driver.Profile) string {
-	return filepath.Join(p.Dir, "firmary-mcp.json")
+// writeTempFile creates a private (0600) per-turn file in dir holding b and returns its path.
+func writeTempFile(dir, pattern string, b []byte) (string, error) {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	path := tmp.Name()
+	if err := os.Chmod(path, 0o600); err != nil {
+		tmp.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
 }
 
 // mcpConfig is the --mcp-config document: Firmary's MCP server over Streamable HTTP with the turn's bearer token.
@@ -116,16 +126,16 @@ type mcpServer struct {
 	Headers map[string]string `json:"headers"`
 }
 
-// writeMCPConfig writes the turn's MCP config (0600). The token goes in this file only: never on the command line,
-// where other local users could read it, nor in the environment.
-func writeMCPConfig(p driver.Profile, f launch.Firmary) error {
+// writeMCPConfig writes a private per-turn MCP config (0600). The token goes in this file only: never on the command
+// line, where other local users could read it, nor in the environment.
+func writeMCPConfig(p driver.Profile, f launch.Firmary) (string, error) {
 	b, err := json.Marshal(mcpConfig{MCPServers: map[string]mcpServer{firmaryServer: {
 		Type: "http", URL: f.URL, Headers: map[string]string{"Authorization": "Bearer " + f.AccessToken},
 	}}})
 	if err != nil {
-		return err
+		return "", err
 	}
-	return driver.WriteFileAtomic(mcpConfigFile(p), b)
+	return writeTempFile(p.Dir, ".firmary-mcp-*.json", b)
 }
 
 // systemPromptText is the turn's system prompt: the launch profile's, else Firmary's built-in default for the
@@ -137,21 +147,21 @@ func systemPromptText(l launch.Profile) string {
 	return prompt.Fallback(l.HasTool(launch.ToolWebSearch), l.HasTool(launch.ToolFirmary))
 }
 
-// writeSystemPrompt writes the turn's resolved system prompt to the profile (0600, rewritten every turn). It goes
-// in a file, never on the command line: it holds firm and personal instructions, and other local users can read the
-// process list.
-func writeSystemPrompt(p driver.Profile, text string) error {
-	return driver.WriteFileAtomic(systemPromptFile(p), []byte(text))
+// writeSystemPrompt writes the turn's resolved system prompt to a private per-turn file in the profile (0600). It
+// goes in a file, never on the command line: it holds firm and personal instructions, and other local users can read
+// the process list.
+func writeSystemPrompt(p driver.Profile, text string) (string, error) {
+	return writeTempFile(p.Dir, ".firmary-system-prompt-*.md", []byte(text))
 }
 
 // systemPromptArgs is the one place the Claude Code driver passes Firmary's system prompt. --system-prompt-file
 // replaces Claude Code's built-in prompt (the default); a profile that keeps the built-in prompt appends Firmary's
 // with --append-system-prompt-file instead.
-func systemPromptArgs(p driver.Profile, l launch.Profile) []string {
+func systemPromptArgs(promptPath string, l launch.Profile) []string {
 	if l.ClaudeCode.KeepBuiltinInstructions {
-		return []string{"--append-system-prompt-file", systemPromptFile(p)}
+		return []string{"--append-system-prompt-file", promptPath}
 	}
-	return []string{"--system-prompt-file", systemPromptFile(p)}
+	return []string{"--system-prompt-file", promptPath}
 }
 
 // input is the text written to Claude Code's stdin. The prompt never goes on the command line, where other local
@@ -161,13 +171,55 @@ func input(t driver.Turn) string {
 	return "<firmary_context>\n" + t.Context + "\n</firmary_context>\n\n" + t.Prompt
 }
 
+// cleanStale removes leftover per-turn prompt and MCP config files from a crashed earlier process, once per profile
+// directory before any turn in this process writes its own files there.
+func (d *Driver) cleanStale(p driver.Profile) error {
+	d.cleanMu.Lock()
+	defer d.cleanMu.Unlock()
+	if d.cleaned[p.Dir] {
+		return nil
+	}
+	entries, err := os.ReadDir(p.Dir)
+	if err != nil {
+		return err
+	}
+	for _, de := range entries {
+		name := de.Name()
+		isStale := name == "firmary-mcp.json" || name == "firmary-system-prompt.md" ||
+			(strings.HasPrefix(name, ".firmary-mcp-") && strings.HasSuffix(name, ".json")) ||
+			(strings.HasPrefix(name, ".firmary-system-prompt-") && strings.HasSuffix(name, ".md"))
+		if !isStale {
+			continue
+		}
+		if err := os.Remove(filepath.Join(p.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if d.cleaned == nil {
+		d.cleaned = map[string]bool{}
+	}
+	d.cleaned[p.Dir] = true
+	return nil
+}
+
 // Run runs one turn with the pinned Claude Code under the profile.
 func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit func(protocol.StreamEvent)) error {
-	// removeMCP removes the turn's MCP config (its token) once Claude Code no longer needs it. It runs before the
-	// terminal event goes out: the helper frees the turn slot then, so the next turn may already be writing its own.
-	removeMCP := func() {}
+	// removeFiles deletes this turn's private prompt and MCP config files once Claude Code no longer needs them,
+	// before the terminal event goes out.
+	var promptPath, mcpPath string
+	removeFiles := func() {
+		if mcpPath != "" {
+			_ = os.Remove(mcpPath)
+			mcpPath = ""
+		}
+		if promptPath != "" {
+			_ = os.Remove(promptPath)
+			promptPath = ""
+		}
+	}
+	defer removeFiles()
 	fail := func(class, pattern string) error {
-		removeMCP()
+		removeFiles()
 		emit(protocol.Error(class, pattern))
 		return &driver.Failure{Class: class, Pattern: pattern}
 	}
@@ -178,31 +230,31 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	if !ModelRe.MatchString(t.Model) {
 		return fail(protocol.ClassPolicy, "model_invalid")
 	}
-	if t.MaxOutputTokens <= 0 || t.MaxOutputTokens > MaxOutputTokensCap {
+	if t.MaxOutputTokens <= 0 {
 		return fail(protocol.ClassPolicy, "max_output_tokens_invalid")
-	}
-	if err := prepare(p); err != nil {
-		return fail(protocol.ClassFatal, "profile_unavailable")
-	}
-	if err := writeSystemPrompt(p, systemPromptText(t.Launch)); err != nil {
-		return fail(protocol.ClassFatal, "profile_unavailable")
-	}
-	// A config left by a run that never got to clean up (a crash) holds a token that has since lapsed; it goes either
-	// way. The helper sends a credential exactly when the profile turns the firmary tool on.
-	if err := os.Remove(mcpConfigFile(p)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fail(protocol.ClassFatal, "profile_unavailable")
 	}
 	if t.Launch.HasTool(launch.ToolFirmary) != (t.Firmary != nil) {
 		return fail(protocol.ClassPolicy, string(launch.ReasonFirmaryInvalid))
 	}
+	if err := prepare(p); err != nil {
+		return fail(protocol.ClassFatal, "profile_unavailable")
+	}
+	if err := d.cleanStale(p); err != nil {
+		return fail(protocol.ClassFatal, "profile_unavailable")
+	}
+	var err error
+	promptPath, err = writeSystemPrompt(p, systemPromptText(t.Launch))
+	if err != nil {
+		return fail(protocol.ClassFatal, "profile_unavailable")
+	}
 	if t.Firmary != nil {
-		removeMCP = func() { _ = os.Remove(mcpConfigFile(p)) }
-		if err := writeMCPConfig(p, *t.Firmary); err != nil {
+		mcpPath, err = writeMCPConfig(p, *t.Firmary)
+		if err != nil {
 			return fail(protocol.ClassFatal, "profile_unavailable")
 		}
 	}
 
-	cmd := proc.CommandContext(ctx, bin, runArgs(p, t.Model, t.Launch)...)
+	cmd := proc.CommandContext(ctx, bin, runArgs(promptPath, mcpPath, t.Model, t.Launch)...)
 	cmd.Dir = workDir(p)
 	set := map[string]string{"CLAUDE_CODE_MAX_OUTPUT_TOKENS": strconv.Itoa(t.MaxOutputTokens)}
 	for k, v := range d.extraEnv {
@@ -232,7 +284,7 @@ func (d *Driver) Run(ctx context.Context, p driver.Profile, t driver.Turn, emit 
 	}
 	_, _ = io.Copy(io.Discard, stdout)
 	waitErr := cmd.Wait()
-	removeMCP()
+	removeFiles()
 
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fail(protocol.ClassTransient, "turn_timeout")

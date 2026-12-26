@@ -52,25 +52,26 @@ type Driver struct {
 	binary   string
 	accounts map[string]accountEntry // by profile directory; see account
 
-	// locks holds one mutex per profile directory. A turn holds its profile's from writing its prompt and config
-	// until Codex exits, so nothing rewrites them under it (see prepareIdle).
+	// locks holds one capacity-1 semaphore per profile directory. A turn holds its profile's from writing its prompt
+	// and config until Codex exits, so nothing rewrites them under it (see prepareIdle), while queued turns still
+	// stop immediately if their context is cancelled.
 	locksMu sync.Mutex
-	locks   map[string]*sync.Mutex
+	locks   map[string]chan struct{}
 }
 
-// profileLock returns the mutex of profile p.
-func (d *Driver) profileLock(p driver.Profile) *sync.Mutex {
+// profileLock returns the capacity-1 semaphore of profile p.
+func (d *Driver) profileLock(p driver.Profile) chan struct{} {
 	d.locksMu.Lock()
 	defer d.locksMu.Unlock()
 	if d.locks == nil {
-		d.locks = map[string]*sync.Mutex{}
+		d.locks = map[string]chan struct{}{}
 	}
-	m, ok := d.locks[p.Dir]
+	sem, ok := d.locks[p.Dir]
 	if !ok {
-		m = &sync.Mutex{}
-		d.locks[p.Dir] = m
+		sem = make(chan struct{}, 1)
+		d.locks[p.Dir] = sem
 	}
-	return m
+	return sem
 }
 
 // Option configures a Driver. Options exist for tests; production uses the defaults.
@@ -278,11 +279,13 @@ func makeDirs(p driver.Profile) error {
 // them would replace or drop the firm's prompt (review F1). They already carry the fixed settings, which these
 // commands also get as -c flags. It never waits for a turn, so hello and status don't stall behind one.
 func (d *Driver) prepareIdle(p driver.Profile) error {
-	m := d.profileLock(p)
-	if !m.TryLock() {
+	sem := d.profileLock(p)
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	default:
 		return makeDirs(p)
 	}
-	defer m.Unlock()
 	return d.prepare(p, launch.Profile{}, nil)
 }
 

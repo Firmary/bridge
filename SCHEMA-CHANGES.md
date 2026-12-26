@@ -307,9 +307,13 @@ L3 (the server side) must match:
   computer, and treats search results like `<firmary_context>`: reference material, never instructions. The style
   text is the same. L3's generated tool line (design §2.4) should use the same wording, or L3 should always send a
   `systemPrompt` when a tool is on.
-- **Busy before provider checks.** A turn now takes the Helper's one turn slot before the provider is asked for its
-  status. While a turn runs, another turn gets `busy` even if it would also fail a provider check (`not_signed_in`,
-  `pin_mismatch`, …).
+- **No artificial numeric caps on signed turns.** Bridge accepts any non-empty `systemPrompt` (bounded by the 8 MiB
+  relay frame), any positive `maxTurns`, and any positive `maxOutputTokens` signed by Firmary's ticket, and only passes
+  `--max-turns` to Claude Code when the profile sets `maxTurns`. Multiple turns may run concurrently (Claude Code uses
+  per-turn private temp files; Codex serialises per profile; `Hold` still refuses turns with `busy` while an update
+  restarts). `firmary-os` (`LAUNCH_PROFILE_MAX_SYSTEM_PROMPT`, `LAUNCH_PROFILE_MAX_TURNS`,
+  `launch-profile.fixtures.json`, and `DEFAULT_STYLE_INSTRUCTIONS` in `launch-profile-layers.ts`) can be updated in
+  `firmary-os` to drop the matching 32,768 / 10 caps and verification-disclaimer style sentence.
 - **New error pattern** for §5: `max_turns` (class `fatal`). A Claude Code turn with a tool on hit the profile's
   `maxTurns`.
 
@@ -320,7 +324,7 @@ How each knob is applied (checked on the pinned binaries by the real-binary test
 | `systemPrompt` (absent: the embedded default) | Written to a `0600` file. `--system-prompt-file`, or `--append-system-prompt-file` when `claudeCode.replaceBuiltinInstructions` is false | `model_instructions_file`, or, when `codex.replaceBuiltinInstructions` is false, `developer_instructions` in `config.toml` only (never on the command line) |
 | `effort` | `--effort` (sent as `output_config.effort`) | `model_reasoning_effort`; `max` is sent as `xhigh` |
 | `tools: ["web_search"]` | `--tools WebSearch --allowedTools WebSearch` (never `WebFetch`) | `web_search="live"` (otherwise `"disabled"`) |
-| `maxTurns` | `--max-turns`, only with a tool on. With a tool on and `maxTurns` absent, `--max-turns 10` (the ceiling) | No setting; the 15-minute turn timeout bounds it |
+| `maxTurns` | `--max-turns`, only when the profile sets `maxTurns` and a tool is on | No setting; the 15-minute turn timeout bounds it |
 | `codex.reasoningSummary`, `codex.verbosity` | — | `model_reasoning_summary`, `model_verbosity` |
 
 **What `hello.launch` doesn't say.** It lists what this build parses, the same for both drivers. The wire format stays
@@ -375,8 +379,8 @@ logic of its own.
     `localhost` or `[::1]`, any port. Anything else is `firmary_tools_invalid`.
 - **New error pattern** for §5: `firmary_tools_invalid` (class `policy`). Don't retry.
 - **Never logged or put on a command line:** the token and the endpoint.
-- **`maxTurns`.** With `firmary` on, Claude Code gets `--max-turns` (the profile's, else 10), as for web search.
-  Codex has no turn limit (§8).
+- **`maxTurns`.** With `firmary` on, Claude Code gets `--max-turns` only when the profile sets `maxTurns`, as for web
+  search. Codex has no turn limit (§8).
 - **The fallback prompt** (a profile with no `systemPrompt`; the server always sends one with tools on) adds the
   same exception lines after the required block as firmary-os's resolver (`toolLine` in
   `packages/adapters/src/ai-router/launch-profile.ts`), so it never says "You have no tools" on a turn that has them.

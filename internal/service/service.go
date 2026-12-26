@@ -39,12 +39,6 @@ type Status struct {
 	Detail    string
 }
 
-// Memory limits of the systemd unit. The Link itself is small; a turn runs Claude Code or Codex under it.
-const (
-	MemoryHigh = "1536M"
-	MemoryMax  = "2G"
-)
-
 func quoteSystemd(s string) string {
 	if !strings.ContainsAny(s, " \t\"'\\") {
 		return s
@@ -78,12 +72,12 @@ func SystemdUnit(c Config) string {
 	for _, a := range c.args() {
 		exec += " " + quoteSystemd(a)
 	}
-	fmt.Fprintf(&b, "[Unit]\nDescription=%s (connects your own Claude or ChatGPT plan to Firmary)\n", brand.Name)
+	fmt.Fprintf(&b, "[Unit]\nDescription=%s (connects your own Claude, ChatGPT or Google plan to Firmary)\n", brand.Name)
 	b.WriteString("Documentation=https://github.com/Firmary/bridge\nAfter=network-online.target\nWants=network-online.target\n\n")
 	b.WriteString("[Service]\nType=simple\n")
 	fmt.Fprintf(&b, "ExecStart=%s\n", exec)
 	b.WriteString("Restart=always\nRestartSec=5\n")
-	fmt.Fprintf(&b, "MemoryHigh=%s\nMemoryMax=%s\nTasksMax=512\nNoNewPrivileges=yes\n", MemoryHigh, MemoryMax)
+	b.WriteString("NoNewPrivileges=yes\n")
 	if c.Root {
 		fmt.Fprintf(&b, "Environment=HOME=%s\n", quoteSystemd(c.Home))
 	}
@@ -121,9 +115,6 @@ func run(cmd *exec.Cmd) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
 		return fmt.Errorf("%s: %v %s", strings.Join(cmd.Args, " "), err, msg)
 	}
 	return nil

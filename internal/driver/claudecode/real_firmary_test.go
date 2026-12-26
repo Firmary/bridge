@@ -130,8 +130,8 @@ func TestRealFirmaryTools(t *testing.T) {
 	if mcp.Unauthorized() > 0 {
 		t.Errorf("%d requests reached Firmary without the turn's token", mcp.Unauthorized())
 	}
-	if _, err := os.Stat(mcpConfigFile(prof)); !os.IsNotExist(err) {
-		t.Errorf("the MCP config outlived the run: %v", err)
+	if m, _ := filepath.Glob(filepath.Join(prof.Dir, "*firmary-mcp*.json")); len(m) != 0 {
+		t.Errorf("the MCP config outlived the run: %v", m)
 	}
 	// Every file is read: one the scan can't open fails the test rather than going unchecked.
 	err = filepath.WalkDir(home, func(path string, de fs.DirEntry, err error) error {

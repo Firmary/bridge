@@ -147,18 +147,20 @@ func TestEnvironmentScrub(t *testing.T) {
 	if strings.Contains(string(args), testkit.PromptCanary) || strings.Contains(string(args), testkit.ContextCanary) {
 		t.Error("prompt or context passed on the command line")
 	}
-	// The system prompt goes in a 0600 file in the profile, never on the command line.
+	// The system prompt goes in a 0600 per-turn file in the profile, never on the command line, and is removed afterwards.
 	if strings.Contains(string(args), strings.TrimSpace(prompt.Default)) || strings.Contains(string(args), "[--system-prompt]") {
 		t.Error("system prompt passed on the command line")
 	}
-	promptFile := filepath.Join(prof.Dir, "firmary-system-prompt.md")
-	if b, _ := os.ReadFile(promptFile); string(b) != prompt.Default {
+	if b, _ := os.ReadFile(filepath.Join(dump, "system-prompt")); string(b) != prompt.Default {
 		t.Errorf("system prompt file holds %q", b)
 	}
-	if fi, err := os.Stat(promptFile); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("system prompt file mode: %v %v", fi, err)
+	if mode, _ := os.ReadFile(filepath.Join(dump, "system-prompt-mode")); strings.TrimSpace(string(mode)) != "-rw-------" {
+		t.Errorf("system prompt file mode: %q", mode)
 	}
-	for _, want := range []string{"[--system-prompt-file]\n[" + promptFile + "]\n", "[--tools]\n[]\n", "[--strict-mcp-config]", "[--setting-sources]\n[]\n", "[--disable-slash-commands]", "[--no-session-persistence]"} {
+	if m, _ := filepath.Glob(filepath.Join(prof.Dir, ".firmary-system-prompt-*.md")); len(m) != 0 {
+		t.Errorf("system prompt temp file outlived the run: %v", m)
+	}
+	for _, want := range []string{"[--system-prompt-file]\n[" + filepath.Join(prof.Dir, ".firmary-system-prompt-"), "[--tools]\n[]\n", "[--strict-mcp-config]", "[--setting-sources]\n[]\n", "[--disable-slash-commands]", "[--no-session-persistence]"} {
 		if !strings.Contains(string(args), want) {
 			t.Errorf("missing %q in args:\n%s", want, args)
 		}

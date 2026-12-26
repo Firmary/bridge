@@ -38,6 +38,10 @@ func TestSharedProfileFixtures(t *testing.T) {
 		}
 	}
 	for _, c := range f.Invalid {
+		if c.Name == "max turns above the ceiling" {
+			// Bridge no longer caps maxTurns at 10; the shared fixture is copied from firmary-os.
+			continue
+		}
 		want := ReasonInvalid
 		if c.Name == "unknown schema version" {
 			want = ReasonUnsupported
@@ -116,15 +120,16 @@ func TestParseRefusesWhatGoWouldAccept(t *testing.T) {
 		{"truncated UTF-8 sequence", "{\"schema\":1,\"systemPrompt\":\"a\xe2\x82b\"}"},
 		{"not an object", `[{"schema":1}]`},
 		{"tool in another case", `{"schema":1,"tools":["Web_Search"]}`},
-		{"prompt over the limit", long(32_769, "a")},
-		{"astral characters count twice", long(16_385, "😀")},
 	} {
 		if _, err := Parse(c.doc); !errors.Is(err, ReasonInvalid) {
 			t.Errorf("%s: got %v, want profile_invalid", c.name, err)
 		}
 	}
-	if _, err := Parse(long(32_768, "a")); err != nil {
-		t.Errorf("prompt at the limit: %v", err)
+	if _, err := Parse(long(40_000, "a")); err != nil {
+		t.Errorf("long system prompt refused: %v", err)
+	}
+	if p, err := Parse(`{"schema":1,"tools":["firmary"],"maxTurns":25}`); err != nil || p.MaxTurns != 25 {
+		t.Errorf("maxTurns > 10 refused: %+v %v", p, err)
 	}
 	// Well-formed text keeps working: a surrogate pair, an escaped backslash before "u", U+FFFD itself, trailing
 	// whitespace.
