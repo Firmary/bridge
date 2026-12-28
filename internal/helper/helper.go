@@ -374,8 +374,10 @@ func (h *Helper) checkTicket(rec pairing.Record, t protocol.Turn) (ticket.Claims
 		return c, lp, protocol.ClassPolicy, string(launch.ReasonInvalid)
 	case protocol.ProfileHash(t.Profile) != c.ProfileHash:
 		return c, lp, protocol.ClassPolicy, "profile_hash_mismatch"
-	case c.Trigger.Kind != "interactive":
-		// Personal schedules need the per-automation consent (G4), which arrives in a later slice.
+	// The signed automation and published version identify the schedule, independently of data-use consent.
+	case c.Trigger.Kind == "personal_schedule" && (c.Trigger.AutomationID == "" || c.Trigger.ConsentRevision < 1):
+		return c, lp, protocol.ClassPolicy, string(ticket.ReasonMissingClaims)
+	case c.Trigger.Kind != "interactive" && c.Trigger.Kind != "personal_schedule":
 		return c, lp, protocol.ClassPolicy, "trigger_unsupported"
 	}
 	// Only bytes the ticket signed are parsed. Anything outside the ceiling refuses the whole turn.
@@ -493,6 +495,12 @@ func (h *Helper) HandleTurn(ctx context.Context, rec pairing.Record, t protocol.
 			return
 		}
 
+		// Waiting for the profile lock or provider status can outlast the signed ticket.
+		if c.Expired(time.Now()) {
+			free()
+			reject(c, protocol.ClassPolicy, string(ticket.ReasonExpired))
+			return
+		}
 		h.Log.Log(logx.TurnStart, logx.Fields{TicketID: c.TicketID, Provider: provider, Model: c.Model, Version: c.Pin})
 		var done logx.Fields
 		var windows []logx.Window
