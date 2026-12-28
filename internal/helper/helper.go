@@ -374,8 +374,7 @@ func (h *Helper) checkTicket(rec pairing.Record, t protocol.Turn) (ticket.Claims
 		return c, lp, protocol.ClassPolicy, string(launch.ReasonInvalid)
 	case protocol.ProfileHash(t.Profile) != c.ProfileHash:
 		return c, lp, protocol.ClassPolicy, "profile_hash_mismatch"
-	case c.Trigger.Kind != "interactive":
-		// Personal schedules need the per-automation consent (G4), which arrives in a later slice.
+	case c.Trigger.Kind != "interactive" && c.Trigger.Kind != "personal_schedule":
 		return c, lp, protocol.ClassPolicy, "trigger_unsupported"
 	}
 	// Only bytes the ticket signed are parsed. Anything outside the ceiling refuses the whole turn.

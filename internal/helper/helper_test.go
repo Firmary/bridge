@@ -194,6 +194,7 @@ func TestHelperAgainstFakeRelay(t *testing.T) {
 			t.Errorf("fake relay id %q is not a uuid", id)
 		}
 	}
+	c.Trigger = ticket.Trigger{Kind: "personal_schedule", AutomationID: "7e6d5c4b-3a29-4180-9f7e-6d5c4b3a2918", ConsentRevision: 2}
 	if err := r.SendTurn(c, testkit.ContextCanary, testkit.PromptCanary); err != nil {
 		t.Fatal(err)
 	}
@@ -229,8 +230,8 @@ func TestHelperAgainstFakeRelay(t *testing.T) {
 	c5 := r.Claims(dev, "9.9.9", "", testkit.PromptCanary)
 	reject("pin", "pin_mismatch", c5, "", testkit.PromptCanary)
 	c6 := r.Claims(dev, version, "", testkit.PromptCanary)
-	c6.Trigger = ticket.Trigger{Kind: "personal_schedule", AutomationID: "a1"}
-	reject("schedule", "trigger_unsupported", c6, "", testkit.PromptCanary)
+	c6.Trigger = ticket.Trigger{Kind: "unknown"}
+	reject("unknown trigger", "trigger_unsupported", c6, "", testkit.PromptCanary)
 	c7 := r.Claims(dev, version, "", testkit.PromptCanary)
 	c7.ProviderOrgIDs = []string{"11111111-2222-4333-8444-555555555555"}
 	reject("another provider org", "provider_org_not_allowed", c7, "", testkit.PromptCanary)
