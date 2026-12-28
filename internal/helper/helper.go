@@ -374,6 +374,9 @@ func (h *Helper) checkTicket(rec pairing.Record, t protocol.Turn) (ticket.Claims
 		return c, lp, protocol.ClassPolicy, string(launch.ReasonInvalid)
 	case protocol.ProfileHash(t.Profile) != c.ProfileHash:
 		return c, lp, protocol.ClassPolicy, "profile_hash_mismatch"
+	// The signed automation and published version identify the schedule, independently of data-use consent.
+	case c.Trigger.Kind == "personal_schedule" && (c.Trigger.AutomationID == "" || c.Trigger.ConsentRevision < 1):
+		return c, lp, protocol.ClassPolicy, string(ticket.ReasonMissingClaims)
 	case c.Trigger.Kind != "interactive" && c.Trigger.Kind != "personal_schedule":
 		return c, lp, protocol.ClassPolicy, "trigger_unsupported"
 	}
