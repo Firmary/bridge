@@ -63,6 +63,11 @@ type Claims struct {
 	ExpiresAt      int64  `json:"exp"`
 }
 
+// Expired applies the same clock tolerance at verification and immediately before launch.
+func (c Claims) Expired(now time.Time) bool {
+	return !now.Before(time.Unix(c.ExpiresAt, 0).Add(ClockSkew))
+}
+
 // Reason is a closed-set rejection code, safe to log and to send back as an error pattern.
 type Reason string
 
@@ -220,7 +225,7 @@ func (v *Verifier) Verify(token string) (Claims, error) {
 		return Claims{}, ReasonLifetime
 	case iat.After(now.Add(ClockSkew)):
 		return Claims{}, ReasonNotYetValid
-	case !now.Before(exp.Add(ClockSkew)):
+	case c.Expired(now):
 		return Claims{}, ReasonExpired
 	case c.IssuedAt < v.started:
 		return Claims{}, ReasonPredatesStart

@@ -495,6 +495,12 @@ func (h *Helper) HandleTurn(ctx context.Context, rec pairing.Record, t protocol.
 			return
 		}
 
+		// Waiting for the profile lock or provider status can outlast the signed ticket.
+		if c.Expired(time.Now()) {
+			free()
+			reject(c, protocol.ClassPolicy, string(ticket.ReasonExpired))
+			return
+		}
 		h.Log.Log(logx.TurnStart, logx.Fields{TicketID: c.TicketID, Provider: provider, Model: c.Model, Version: c.Pin})
 		var done logx.Fields
 		var windows []logx.Window
